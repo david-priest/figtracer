@@ -20,6 +20,18 @@ from figtracer import figrun
 from figtracer.figsync import PLACEMENT_EXIT
 
 
+@pytest.fixture(autouse=True)
+def cytof_preset_on(monkeypatch):
+    """The tests here describe the `cytof` preset's call lists, which are opt-in since
+    2026-11-05, so they run as a machine with `figrun: {presets: [cytof]}` does. The
+    shipped default is tested in test_figrun_preset_default.py."""
+    monkeypatch.setattr(figrun, "DEFAULT_PRESETS", ("cytof",))
+    figrun.apply_config({})
+    yield
+    monkeypatch.undo()
+    figrun.apply_config({})
+
+
 def test_typography_only_finishes_this_runs_pdf(tmp_path, monkeypatch):
     from figtools import typography
     out = tmp_path / "outputs"
@@ -778,6 +790,38 @@ def test_changed_selects_renders_older_than_the_notebook(tmp_path):
         {"title": "x", "saved_at": "2999-01-01T00:00:00", "chunk_label": "heatmap-type"},  # ...fresh by label
     ])
     assert figrun.select_targets(_args(changed=True), chunks, root) == ["cell-counts"]
+
+
+
+CHANGED_TABLE_QMD = """---
+title: tables
+---
+
+```{r}
+#| label: counts-table
+saveTable(counts, title = "example_counts")
+```
+
+```{r}
+#| label: counts-figure
+f2(p, title = "example_counts_bar", embed = TRUE)
+```
+"""
+
+
+def test_changed_selects_a_table_saved_before_the_notebook_was_edited(tmp_path):
+    """--changed took figure chunks only, so after an edit to the counts the figure was
+    re-rendered while the table kept its old values and drift called it current."""
+    root, qmd = _write_qmd(tmp_path, CHANGED_TABLE_QMD)
+    chunks = figrun.parse_chunks(qmd)
+    _write_manifest(root, [
+        {"kind": "table", "title": "example_counts", "saved_at": "2000-01-01T00:00:00"},
+        {"title": "example_counts_bar", "saved_at": "2999-01-01T00:00:00"},
+    ])
+    assert figrun.select_targets(_args(changed=True), chunks, root) == ["counts-table"]
+    _write_manifest(root, [
+        {"kind": "table", "title": "example_counts", "saved_at": "2999-01-01T00:00:00"}])
+    assert figrun.select_targets(_args(changed=True), chunks, root) == []
 
 
 # ── the plan the R engine consumes ────────────────────────────────────────────
@@ -2620,8 +2664,8 @@ def test_a_python_notebook_runs_end_to_end(tmp_path, monkeypatch, capsys, restor
     # muted. fig-untitled has embed=False and disabled-figure is switched off.
     assert figrun.main(["--exp", "PYX", "--awaiting", "--dry-run"]) == 0
     assert _planned(capsys.readouterr().out)[-1:] == ["* fig-overview"]
-    # --changed: renders newer than the notebook are current; never-rendered figure
-    # chunks are not.
+    # --changed: renders and table saves newer than the notebook are current;
+    # never-rendered figure chunks are not, and after an edit the table chunk is chosen too.
     past = time.time() - 3600
     os.utime(qmd, (past, past))
     assert figrun.main(["--exp", "PYX", "--changed", "--dry-run"]) == 0
@@ -2631,7 +2675,8 @@ def test_a_python_notebook_runs_end_to_end(tmp_path, monkeypatch, capsys, restor
     os.utime(qmd, (future, future))
     assert figrun.main(["--exp", "PYX", "--changed", "--dry-run"]) == 0
     assert [l for l in _planned(capsys.readouterr().out) if l.startswith("*")] == \
-        ["* fig-overview", "* fig-per-donor", "* fig-against-overview", "* fig-untitled"]
+        ["* fig-overview", "* fig-per-donor", "* fig-against-overview", "* table-values",
+         "* fig-untitled"]
     assert len(sessionlog.runs(str(root / "session.log"))) == 1   # dry runs write no block
 
     # figsync reads the same records, and the notebook's unrendered embed=True title.

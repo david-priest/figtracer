@@ -2,7 +2,7 @@
 
 A saver writes one `MANIFEST.jsonl` line per figure or table (docs/MANIFEST.md), and the line names the notebook and the chunk that wrote it. The saver learns them from the execution context: four environment variables set by whatever runs a chunk. Environment variables were chosen because R, Python and each `figrun --jobs` worker read them the same way, and a saver in another package can follow the contract without importing anything from figtracer.
 
-Any compatible saver follows this document: the bundled R saver (`figtracer.R`, whose installed path `figtracer r-saver` prints), seekit's `f2()`, `saveFig()` and `saveTable()`, `figtracer.savefig()` and `figtracer.savetable()` in Python, and a saver written by a third party ("A saver in your own package", below).
+Any compatible saver follows this document: the bundled R saver (`figtracer.R`, whose installed path `figtracer r-saver` prints), [seekit](https://github.com/david-priest/seekit)'s `f2()`, `saveFig()` and `saveTable()`, `figtracer.savefig()` and `figtracer.savetable()` in Python, and a saver written by a third party ("A saver in your own package", below).
 
 ## The variables
 
@@ -21,7 +21,7 @@ A saver resolves the notebook, the chunk and the outputs root separately. For ea
 
 1. Its own argument: `notebook=`, `chunk=` and `outputs=` in Python, `outputs =` in the bundled R saver.
 2. The environment variable.
-3. Interactive discovery: in R, `knitr::current_input()` for the notebook and `knitr::opts_current$get("label")` for the chunk; in Python, `ipynbname` for the notebook when it is installed. Python has no chunk discovery, because a Jupyter cell has no label.
+3. Interactive discovery: in R, `knitr::current_input()` for the notebook and `knitr::opts_current$get("label")` for the chunk; in Python, `ipynbname` for the notebook when it is installed, else the script `python <script>.py` runs, recorded as the notebook (the outputs root is still found from the working directory). Python has no chunk discovery, because a Jupyter cell has no label.
 4. Null for the notebook and the chunk. For the outputs root, the experiment's `outputs/`, found by walking up the tree, the same in R and Python: the walk starts from the notebook's folder when steps 1 to 3 gave a notebook, else from the working directory, and stops at the first folder, the start included, that holds `.here`, an `*.Rproj` file or `.git`, checked in that order at each level. The outputs root is that folder's `outputs/`. When no folder on the way to the filesystem root holds a marker, it is `<cwd>/outputs`.
 
 One exception, in the bundled R saver: while knitr is knitting (`isTRUE(getOption("knitr.in.progress"))`), step 3 comes before step 2 for the notebook and the chunk. A document knitted inside a figrun chunk (`knitr::knit()` or `rmarkdown::render()` of a child) inherits the parent's `FIGTRACER_NOTEBOOK` and `FIGTRACER_CHUNK`, and its saves are the child's chunks, so knitr's input and label are taken while it runs; once the knit is over, the variables are again. figrun never sets `knitr.in.progress`; it sets knitr's current label only. The outputs root still comes from step 2.
@@ -34,7 +34,7 @@ The record's `qmd_path` is the notebook and its `chunk_label` is the chunk. In `
 
 | | `FIGTRACER_RUN` set | interactive save |
 |---|---|---|
-| `qmd_path` | required | may be null (a console or a script) |
+| `qmd_path` | required | may be null (a console); a script run as `python <script>.py` is recorded as its notebook |
 | `chunk_label` | required | may be null (a console, a script or a Jupyter cell) |
 | outputs root | the argument, the variable or the default | the argument, the variable or the default |
 

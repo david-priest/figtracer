@@ -5,6 +5,10 @@ analysis:
   role: mixed
   # Opt into collaborator/publication only after reviewing the derived view.
   share: [internal]
+figrun:
+  # The CyTOF and seekit processing calls are guarded: figrun runs a chunk that calls
+  # one only when it is named with --allow-expensive.
+  presets: [cytof]
 ---
 
 ```{r}

@@ -24,7 +24,7 @@ Point figtracer at the directory that will hold lab notes. Obsidian is supported
 files remain plain Markdown and YAML:
 
 ```bash
-figtracer init --vault-root "/path/to/LabNotes"
+figtracer init --vault-root "/path/to/notes"
 ```
 
 This writes the per-machine configuration under `~/.config/labkit/` and seeds a project
@@ -53,17 +53,17 @@ This is one-time setup per machine, plus one registry entry per project.
 ## Scaffold an experiment
 
 ```bash
-figtracer new "pilot" --project DEMO
+figtracer new "pilot" --project DEMO --id DEMO-pilot
 ```
 
 The command reports the paths it created as JSON:
 
 ```json
 {
-  "experiment_id": "DEMO-2026-01-15-A",
-  "note": ".../DEMO-2026-01-15-A.md",
-  "data_dir": "~/data/demo/DEMO-2026-01-15-A.../data",
-  "analysis_qmd": "~/data/demo/.../analysis/DEMO-2026-01-15-A.qmd",
+  "experiment_id": "DEMO-pilot",
+  "note": ".../DEMO-pilot/DEMO-pilot.md",
+  "data_dir": "~/data/demo/DEMO-pilot/data",
+  "analysis_qmd": "~/data/demo/DEMO-pilot/analysis/DEMO-pilot.qmd",
   "exports_dir": "~/data/demo/.../exports",
   "dashboard": ".../DEMO — Mission Control.md"
 }
@@ -73,17 +73,29 @@ The result is a cross-linked lab note, data/analysis/exports tree, analysis stub
 the project's Mission Control dashboard. The note frontmatter records status, platform, sample
 metadata, and data/figure paths.
 
-The generated R notebook needs no lab package. Its `setup` chunk sources the saver that ships with the installed CLI, `source(system2("figtracer", "r-saver", stdout = TRUE))`, loads ggplot2 and sets the seed and `data_dir`; `load`, `first-figure` and `first-table` hold commented examples of reading a file, `saveFig()` and `saveTable()`. A lab that starts every notebook from its own setup makes that an analysis template (below) and names it once in `~/.config/labkit/config.yaml`, as `analysis_template: <name>`; `--analysis-template` on the command line still wins. The Wing Lab setup that was the default before (`seekit`, CATALYST, SingleCellExperiment and qs2) ships as the template `seekit`.
+The generated R notebook needs no lab package. Its `setup` chunk sources the saver that ships with the installed CLI, `source(system2("figtracer", "r-saver", stdout = TRUE))`, loads ggplot2 and sets the seed and `data_dir`; `load`, `first-figure` and `first-table` hold commented examples of reading a file, `saveFig()` and `saveTable()`. A lab that starts every notebook from its own setup makes that an analysis template (below) and names it once in `~/.config/labkit/config.yaml`, as `analysis_template: <name>`; `--analysis-template` on the command line still wins. One lab's setup, which was the default before (`seekit`, CATALYST, SingleCellExperiment and qs2), ships as the template `seekit`.
+
+The `seekit` and `cytof_clustering` templates load seekit from a development checkout, `source("~/code/seekit/tools/reload_helpers.R")`. With the released [seekit](https://github.com/david-priest/seekit), installed with `remotes::install_github("david-priest/seekit@v0.0.0.9000")`, that line becomes `library(seekit)`.
 
 To connect an existing run instead of creating empty data folders:
 
 ```bash
-figtracer new "existing pilot" --project DEMO --data-dir "/path/to/existing/run"
+figtracer new "existing pilot" --project DEMO --id DEMO-existing --data-dir "/path/to/existing/run"
 ```
+
+### Start the protocol from a library entry
+
+A lab that keeps its finished protocols in a library folder (one `index.json` plus a `protocols/` and `bundles/` copy of each, as protokit's `library` command writes it) names that folder once as `protocol_library:` in `~/.config/labkit/config.yaml`. Then
+
+```bash
+figtracer new "next run" --project DEMO --id DEMO-next --protocol-from DEMO-pilot
+```
+
+writes the entry's protocol, the baseline snapshot and assets it declares, and a verbatim snapshot `protocol/DEMO-pilot (library copy, <date>).yaml.bak` into the new experiment, and adds `carry_forward_from` naming that snapshot, so the carry-forward audit compares the new protocol with the one it was copied from. The previous run's rendered outputs are not copied.
 
 ### Start from an analysis template
 
-`--analysis-template <name>` replaces the generic notebook with one shipped in `labkit/templates/`: `seekit`, the Wing Lab setup described above, and `cytof_clustering`, for a CyTOF clustering analysis:
+`--analysis-template <name>` replaces the generic notebook with one shipped in `labkit/templates/`: `seekit`, the lab setup described above, and `cytof_clustering`, for a CyTOF clustering analysis:
 
 ```bash
 figtracer new "T cell clustering" --project DEMO --id DEMO-clustering --analysis-template cytof_clustering
@@ -102,7 +114,10 @@ The experiment id, the experiment root and the vault folder the merge canvas is 
 2. **Save with provenance.** One call writes the figure and appends its source, dimensions,
    title, and git commit to `MANIFEST.jsonl`.
 3. **Assemble when needed.** `figtracer fig assemble` lays source panels into a journal-sized
-   figure without altering the underlying data.
+   figure without altering the underlying data. A spec without `journal:`, and `fig check`
+   without `--journal`, use `sci_immunol` unless the machine sets another profile, such as
+   `generic`: `figtools: {journal: generic}` in `~/.config/labkit/config.yaml`, or
+   `FIGTRACER_JOURNAL=generic`, which wins over the file.
 4. **Close the loop.** `figtracer sync` updates figures and notes, refreshes Mission Control,
    and records the session in git.
 
@@ -132,7 +147,7 @@ indicates confirmation is required. Run `figtracer <command> -h` for the exact o
 
 ## Useful next steps
 
-- `figtracer figrun --exp <ID> --changed` — re-render every figure chunk whose newest render predates the notebook's last edit, headlessly, from the `.qmd` itself, R or Python; `--list` shows how each chunk is classified.
+- `figtracer figrun --exp <ID> --changed` — re-render every figure and table chunk whose newest render or table save predates the notebook's last edit, headlessly, from the `.qmd` itself, R or Python; `--list` shows how each chunk is classified.
 - `figtracer notecheck --exp <ID>` — every number in the experiment's notes must exist in its
   current outputs; `--where <value>` names the chunk or table that produced one. `figtracer sync`
   runs it before committing.

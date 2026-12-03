@@ -7,6 +7,28 @@ from dataclasses import dataclass, field
 import yaml
 
 _CONFIG = os.path.join(os.path.dirname(__file__), "config", "journals.yaml")
+SHIPPED_DEFAULT = "sci_immunol"
+ENV_DEFAULT = "FIGTRACER_JOURNAL"
+
+
+def default_journal() -> str:
+    """The journal a spec without `journal:`, and `check` without `--journal`, use.
+
+    `FIGTRACER_JOURNAL`, else `figtools: {journal: <key>}` in the per-machine config.yaml
+    (`~/.config/labkit/config.yaml`, or `LABKIT_CONFIG`), else `sci_immunol`. A colleague
+    whose figures go elsewhere sets `generic` once instead of in every spec."""
+    env = os.environ.get(ENV_DEFAULT, "").strip()
+    if env:
+        return env
+    try:
+        from labkit import config as lkconfig
+        block = lkconfig.user_config().get("figtools") or {}
+    except ImportError:                    # figtools used without labkit beside it
+        block = {}
+    if not isinstance(block, dict):
+        raise SystemExit("figtools: the `figtools:` block in config.yaml must be a mapping")
+    key = str(block.get("journal") or "").strip()
+    return key or SHIPPED_DEFAULT
 
 
 @dataclass

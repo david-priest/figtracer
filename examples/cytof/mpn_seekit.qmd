@@ -6,7 +6,7 @@ format: html
 <!--
 The R side of the cross-language figtracer example. Loads a public MPN CyTOF
 SingleCellExperiment (Zenodo 10.5281/zenodo.7982165; see DATASETS.md), clusters it with
-seekit, and saves three figures with `f2()` — each appends a line to `outputs/MANIFEST.jsonl`,
+CATALYST's cluster(), plots it with seekit, and saves three figures with seekit's `f2()` — each appends a line to `outputs/MANIFEST.jsonl`,
 the language-agnostic contract the Python arm also writes to. `figtracer fig embed`/`figsync`
 then pull figures from BOTH arms into one lab note.
 
@@ -14,8 +14,11 @@ Download the data first (see README.md) into ./data/, or point FIGTRACER_EXAMPLE
 -->
 
 ```{r setup}
-source("~/code/seekit/tools/reload_helpers.R")   # seekit helpers (f2, cluster2, plotExprHeatmap1, plotDR2)
-suppressPackageStartupMessages(library(SingleCellExperiment))
+# seekit: https://github.com/david-priest/seekit, installed once with
+# remotes::install_github("david-priest/seekit@v0.0.0.9000")
+# CATALYST (Bioconductor), installed once with BiocManager::install("CATALYST")
+library(seekit)   # f2, plotExprHeatmap1, plotDR2
+suppressPackageStartupMessages({ library(CATALYST); library(SingleCellExperiment) })
 ```
 
 ```{r load}
@@ -26,8 +29,12 @@ sce                                                # 211k cells x 36 markers; co
 ```
 
 ```{r cluster}
-# FlowSOM + metaclustering via seekit (adds cluster_id + cluster_codes: som100 -> meta20)
-sce <- cluster2(sce, features = "type", maxK = 20, seed = 1)
+# FlowSOM + ConsensusClusterPlus metaclustering via CATALYST
+# (adds cluster_id + cluster_codes: som100 -> meta20). `seed` reaches only the
+# metaclustering; set.seed() pins FlowSOM's SOM step too, so the chunk gives the same
+# clusters when it is run on its own.
+set.seed(1)
+sce <- CATALYST::cluster(sce, features = "type", maxK = 20, seed = 1)
 ```
 
 ```{r heatmap}

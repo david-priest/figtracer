@@ -10,7 +10,6 @@
   vault <sub>            -> figtracer.vault      (whole-vault health checks)
   notecheck              -> figtracer.notecheck  (numbers in notes exist in outputs)
   slog                   -> figtracer.slog       (the CURRENT run of a session.log)
-  repos                  -> figtracer.repos      (read-only health check of ~/code repos)
   r-saver                -> figtracer.resources  (path of the installed R saver)
 
 It deliberately stays a dispatcher: each sub-tool owns its own argument parsing, so the
@@ -19,11 +18,12 @@ scripts still exist for muscle memory.
 """
 from __future__ import annotations
 
+import importlib.util
 import sys
 
 USAGE = """figtracer — reproducible-analysis machinery, one front door
 
-usage: figtracer <command> [args]
+usage: figtracer <command> [args]       figtracer --version
 
   start here
     demo          build a zero-config analysis -> figure -> living Markdown note
@@ -37,15 +37,9 @@ usage: figtracer <command> [args]
   figures (figtools)
     fig <sub>     register | inspect | normalize | assemble | check | render | rasterise | superscript | verify | embed | watch | optimise | doctor
 
-  protocols (moved to protokit, 2026-09-02)
-    protocol      forwards to `protokit` when it is installed
-
-  canvas / merges
-    merge-table   extract an Obsidian advanced-canvas merge table -> CSV (the
-                  single source of truth a qmd reads instead of an xlsx)
-
   figures <-> notes
-    figsync       sync lab-note figures to the latest f2 render (index | drift | sync)
+    figsync       place figures and tables in a note and keep them current
+                  (place | sync | drift | index | register | prune)
     figrun        render a qmd's figure chunks headlessly (--list | --changed | --awaiting)
     slog          the CURRENT run of an append-only session.log (a chunk, --history, --runs,
                   --errors, --notebook)
@@ -59,10 +53,6 @@ usage: figtracer <command> [args]
     vault lint    broken links, ambiguous filenames, orphaned attachments (read-only)
     notecheck     every number in a note exists in the experiment's outputs (read-only)
 
-  code repositories
-    repos         uncommitted or unpushed work, worktrees to retire, old PRs, a missing
-                  core.hooksPath, the live checkout (read-only; exit 1 on a finding)
-
   close the loop
     sync          end-of-session roundup: figures -> note -> Mission Control -> commit
 
@@ -75,25 +65,51 @@ usage: figtracer <command> [args]
   share
     export        clean collaborator PDF of an experiment's notes (drops Log + frontmatter)
 
+  optional (for particular setups)
+    merge-layout  line a merge canvas's table up with its heatmap, row for row
+    merge-table   extract an Obsidian advanced-canvas merge table -> CSV (the
+                  single source of truth a qmd reads instead of an xlsx)
+
 Run `figtracer <command> -h` for command-specific help.
 """
 
 
+OPTIONAL_ANCHOR = "single source of truth a qmd reads instead of an xlsx)\n"
+PROTOCOL_LINE = "    protocol      forwards to `protokit`, the bench-protocol tool, installed here\n"
+REPOS_LINE = ("    repos         uncommitted or unpushed work, worktrees to retire, old PRs, a missing\n"
+              "                  core.hooksPath, the live checkout (read-only; exit 1 on a finding)\n")
+
+
 def _usage() -> str:
-    """USAGE, plus the manuscript command where this tree carries it: it is held out of the
-    public snapshot (dev/public-excludes.txt), and a command that cannot import is not listed."""
-    import importlib.util
-    if importlib.util.find_spec("figtracer.manuscript") is None:
-        return USAGE
-    anchor = "a Word document, or any hand-made deck\n"
-    return USAGE.replace(anchor, anchor + "    manuscript <sub>  text | stale | version | map | callouts | handoff | check | figrun — a paper's text "
-                         "against its figures and its versions\n", 1)
+    """USAGE, plus the commands this install can run beyond the core. `manuscript` and
+    `repos` are held out of the public snapshot (dev/public-excludes.txt), and a command that
+    cannot import is not listed; `protocol` is listed only where protokit is on PATH."""
+    import shutil
+    usage = USAGE
+    if importlib.util.find_spec("figtracer.manuscript") is not None:
+        anchor = "a Word document, or any hand-made deck\n"
+        usage = usage.replace(anchor, anchor + "    manuscript <sub>  text | stale | version | map | callouts | handoff | check | figrun — a paper's text "
+                              "against its figures and its versions\n", 1)
+    extra = ""
+    if shutil.which("protokit"):
+        extra += PROTOCOL_LINE
+    if importlib.util.find_spec("figtracer.repos") is not None:
+        extra += REPOS_LINE
+    return usage.replace(OPTIONAL_ANCHOR, OPTIONAL_ANCHOR + extra, 1)
 
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help"):
         print(_usage())
+        return 0
+
+    if argv[0] in ("-V", "--version"):
+        from importlib.metadata import PackageNotFoundError, version
+        try:
+            print(f"figtracer {version('figtracer')}")
+        except PackageNotFoundError:
+            print("figtracer (not installed as a package)")
         return 0
 
     cmd, rest = argv[0], argv[1:]
@@ -104,7 +120,7 @@ def main(argv=None) -> int:
 
     if cmd in ("new", "run", "index", "init"):
         from labkit.cli import main as labkit_main
-        return labkit_main([cmd] + rest)
+        return labkit_main([cmd] + rest, prog="figtracer")
 
     if cmd == "fig":
         from figtools.cli import main as figtools_main
@@ -119,6 +135,10 @@ def main(argv=None) -> int:
     if cmd == "merge-table":
         from figtracer import canvas
         return canvas.main(rest)
+
+    if cmd == "merge-layout":
+        from figtracer import canvas
+        return canvas.layout_main(rest)
 
     if cmd == "figsync":
         from figtracer import figsync
@@ -160,7 +180,7 @@ def main(argv=None) -> int:
         from figtracer import slog
         return slog.main(rest)
 
-    if cmd == "repos":
+    if cmd == "repos" and importlib.util.find_spec("figtracer.repos") is not None:
         from figtracer import repos
         return repos.main(rest)
 

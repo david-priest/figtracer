@@ -1407,7 +1407,7 @@ def test_roles_presets_and_a_renamed_saver_run_for_real(r_engine, tmp_path, monk
     # With the cytof preset on, `cluster(` marks `summarise` expensive, and the run
     # stops on the symbol it would have supplied.
     monkeypatch.setattr(figrun, "figrun_config", lambda: {
-        "runner": "Rscript", "figure_savers": ["savePanel"]})
+        "runner": "Rscript", "presets": ["cytof"], "figure_savers": ["savePanel"]})
     args.explain = False
     assert figrun.run(args) != 0
     assert "skipping expensive chunk 'summarise' though it writes: groups" in capsys.readouterr().out

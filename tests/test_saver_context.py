@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -204,3 +205,40 @@ def test_under_figrun_a_save_with_notebook_and_chunk_is_written(save, tmp_path, 
     rec = save(notebook="/lab/example.qmd", outputs=str(out))
     assert (rec["qmd_path"], rec["chunk_label"]) == ("/lab/example.qmd", "example-chunk")
     assert _lines(out) == [rec]
+
+
+def test_a_plain_script_is_recorded_as_the_notebook(tmp_path):
+    """`python analysis.py` outside figrun: the records name the script, and the figure
+    folder is named after it, instead of a null notebook and `<date>_session/`. The outputs
+    root is still the working directory's."""
+    import subprocess
+    import sys
+    script = tmp_path / "scripts" / "analysis.py"
+    script.parent.mkdir()
+    script.write_text(
+        "from figtracer import savefig, savetable\n"
+        "class Fig:\n"
+        "    def savefig(self, path, **kw):\n"
+        "        open(path, 'w').write('<svg/>')\n"
+        "savefig(Fig(), title='example_figure', embed=True)\n"
+        "savetable([{'donor': 'D1', 'value': 1}], 'example_table')\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FIGTRACER_")}
+    env["PYTHONPATH"] = str(Path(__file__).parents[1])
+    subprocess.run([sys.executable, str(script)], cwd=work, env=env, check=True,
+                   capture_output=True)
+    recs = _lines(work / "outputs")
+    assert [r["qmd_path"] for r in recs] == [str(script), str(script)]
+    assert recs[0]["rel_path"].split(os.sep)[0].endswith("_analysis")
+    assert not (script.parent / "outputs").exists()
+
+
+def test_the_manifest_contract_says_what_a_script_records():
+    """docs/MANIFEST.md said `qmd_path` is null from a script after savefig began recording
+    the script; the two documents that state the field agree with the code."""
+    from pathlib import Path
+    docs = Path(__file__).parents[1] / "docs"
+    row = next(l for l in (docs / "MANIFEST.md").read_text().splitlines()
+               if l.startswith("| `qmd_path` |"))
+    assert "`null` from a console or a script" not in row and "python script.py" in row

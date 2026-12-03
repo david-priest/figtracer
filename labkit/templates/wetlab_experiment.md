@@ -43,9 +43,9 @@ tags: [{{project}}, {{platform}}]
 
 {{sample_block}}
 
-## 2. Staining / acquisition
+## 2. Wet-lab run
 
-_Date stained, instrument, run notes, QC._
+The wet-lab record (each day as run, bench counts, departures from the protocol) is in [[{{exp_id}} — run record]].
 
 ## 3. Analysis
 

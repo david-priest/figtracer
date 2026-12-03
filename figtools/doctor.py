@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 
 from . import manifest as _manifest
 
@@ -195,6 +196,31 @@ def _check_spec(spec: str, manifests: list[str], prefer_format: str) -> list[dic
     return out
 
 
+def _in_git_repo(path: str) -> bool:
+    """Whether `path` is inside a git work tree. A saver records the HEAD commit, so a
+    render without one was saved outside a repository (or before its first commit), not
+    "from an uncommitted session", which is what the note said on a folder with no git."""
+    d = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
+    try:
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--is-inside-work-tree"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+
+def no_commit_note(n: int, target: str) -> str:
+    """The summary line for renders whose MANIFEST entry has no git_commit."""
+    if _in_git_repo(target):
+        why = ("saved outside this repository or before its first commit, so not pinned "
+               "to a commit")
+        fix = "Commit the notebook and re-save to pin them"
+    else:
+        why = "saved outside a git repository, so not pinned to a commit"
+        fix = "To pin them, keep the analysis in a git repository and re-save"
+    return f"note: {n} title(s) have no git_commit ({why}). {fix}; `--strict` lists each."
+
+
 def run(args) -> int:
     strict = getattr(args, "strict", False)
     res = diagnose(args.manifest, spec=getattr(args, "spec", None),
@@ -217,7 +243,6 @@ def run(args) -> int:
         print("  clean — every title resolves to a current on-disk render.")
     nc = stats.get("no_commit", 0)
     if nc and not strict:
-        print(f"\n  note: {nc} title(s) have no git_commit (saved from an uncommitted "
-              f"session). Commit to pin them; `--strict` lists each.")
+        print(f"\n  {no_commit_note(nc, args.manifest)}")
     print(f"\nsummary: {len(errors)} error(s), {len(warns)} warning(s)")
     return 1 if errors else 0

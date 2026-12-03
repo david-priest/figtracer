@@ -105,7 +105,7 @@ def _data_safety_vs_spec(compiled_root, spec_path: str) -> dict:
 
 
 def run(args) -> int:
-    jrnl = journals.get_journal(args.journal)
+    jrnl = journals.get_journal(args.journal or journals.default_journal())
     res = check(args.svg, jrnl, width_key=args.width, spec_path=args.spec)
     print(json.dumps(res, indent=2))  # stdout: clean JSON for machine consumption
     if res["pass"]:

@@ -13,9 +13,8 @@ figtracer does **not** ship the data: see [`DATASETS.md`](DATASETS.md) for the s
 
 ## Prerequisites
 
-- figtracer installed (`pip install -e .` from the repo root).
-- **R arm, saver:** the saver figtracer ships, which needs no other package. `source(system2("figtracer", "r-saver", stdout = TRUE))` defines `saveFig()`, `saveTable()` and `f2()`, an alias of `saveFig()`, so the notebook's three `f2()` calls work unchanged; without the `figtracer` command on `PATH`, source the copy in `r/figtracer.R` instead. Any compatible saver works the same way ([docs/EXECUTION_CONTEXT.md](../../docs/EXECUTION_CONTEXT.md), "A saver in your own package").
-- **R arm, analysis:** the notebook clusters and plots with helpers from `seekit`, one lab's R package, which also supplies a compatible `f2()`; it loads them in its setup chunk with `source("~/code/seekit/tools/reload_helpers.R")`. seekit is one way to run this arm, not a requirement of figtracer: with the bundled saver, the three helpers it calls (`cluster2()`, `plotExprHeatmap1()`, `plotDR2()`) can be replaced by another package's equivalents, such as CATALYST's `cluster()`, `plotExprHeatmap()` and `plotDR()`.
+- **figtracer:** `uv tool install "git+https://github.com/david-priest/figtracer.git"` for the `figtracer` command. The Python arm imports figtracer, so install it into the environment that runs `hiv_scanpy.py` as well: `python -m pip install "git+https://github.com/david-priest/figtracer.git"`.
+- **R arm:** the notebook needs [CATALYST](https://bioconductor.org/packages/CATALYST/) and [seekit](https://github.com/david-priest/seekit), installed in R with `BiocManager::install("CATALYST")` and `remotes::install_github("david-priest/seekit@v0.0.0.9000")`. It clusters with CATALYST's `cluster()` (FlowSOM, then ConsensusClusterPlus metaclustering to 20), plots with seekit's `plotExprHeatmap1()` and `plotDR2()`, and saves with seekit's `f2()`, which writes the same MANIFEST lines as the saver figtracer ships. A PDF (`format = "pdf"`) is written with Arial embedded, which needs the Arial font and Ghostscript installed.
 - **Python arm:** `pip install scanpy anndata matplotlib`.
 
 ## 1. Get the data
@@ -37,10 +36,12 @@ python hiv_scanpy.py
 
 Both write under `outputs/` (git-ignored; regenerated on each run). The `.here` marker in this folder makes either saver resolve `outputs/` here rather than at the repo root.
 
-## 3. See the seam + build the note
+## 3. Check the manifest
 
 ```bash
 figtracer fig doctor outputs            # integrity-check the shared manifest (should be 0 errors)
 ```
 
-`outputs/MANIFEST.jsonl` now holds six figures, three from R and three from Python, each with its title, source file and git commit. From here `figtracer fig embed` / `figtracer figsync` compose those figures into a lab note (see the example vault under `vault/`), which updates itself when you re-run either analysis. One manifest, two languages, one living note.
+`outputs/MANIFEST.jsonl` now holds six figures, three from R and three from Python, each with its title, source file and git commit. `vault/` shows the note those figures make, a section per arm and a provenance table; it was written once, by hand, from an earlier run.
+
+This folder is not an experiment, so `figtracer figrun` and `figtracer figsync` cannot run on it as it stands: there is no project registry, and figrun runs only a notebook in an experiment's `analysis/` folder. To have figrun render the R arm and figsync keep a note current, make an experiment ([docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md), "Your own analysis") and copy `mpn_seekit.qmd` into its `analysis/` folder as `<experiment id>.qmd`. The `cluster` chunk calls `cluster()`, which figrun treats as processing when the `cytof` preset is on: run that chunk once yourself, or name it with `--allow-expensive`.

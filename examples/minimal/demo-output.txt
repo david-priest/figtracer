@@ -1,0 +1,27 @@
+figtracer demo: the figure loop, end to end, in figtracer-demo
+
+  1. experiment  registered project DEMO in figtracer-projects.yaml and
+                 scaffolded experiment DEMO-cell-counts: a note, a notebook, outputs/
+  2. render      figrun ran chunks count-table and count-figure of the notebook,
+                 saving figure cell_counts_bar and table cell_counts with a MANIFEST record each
+  3. place       figsync put both in the note's Results section, below a sentence
+                 typed by hand: "Treatment recovered 19 cells"
+  4. change      the demo edited the notebook: Treatment 19 -> 23 cells, blue -> orange bars
+  5. re-render   figrun ran the two chunks again
+  6. sync        figsync replaced the figure and the table in the note, in place
+  7. check       notecheck: the note says 19: a run before the edit printed it; the current outputs do not hold it
+
+Open the note:   Lab notes/DEMO-cell-counts/DEMO-cell-counts.md
+Every command's output: demo-log.txt
+
+Try next, from figtracer-demo/:
+  - Correct the sentence in the note, then check again (--check makes it exit 1
+    while it reports anything, for a script or CI):
+      figtracer notecheck --exp DEMO-cell-counts --check
+  - Change COUNTS or BAR_COLOR in Analysis/DEMO-cell-counts/analysis/DEMO-cell-counts.qmd, then:
+      figtracer figrun --exp DEMO-cell-counts count-table count-figure --python /path/to/python
+      figtracer figsync sync --exp DEMO-cell-counts -y
+  - See what the note embeds and whether each is current:  figtracer figsync drift --exp DEMO-cell-counts
+  - Or run `figtracer demo` here again: it re-renders, syncs and checks.
+  - To use this with your own analysis, see
+    https://github.com/david-priest/figtracer/blob/main/docs/GETTING_STARTED.md

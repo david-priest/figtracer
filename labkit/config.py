@@ -3,10 +3,18 @@
 Configuration is layered so the tool is shareable (no machine-specific paths baked in):
 
   1. user config   ~/.config/labkit/config.yaml   (per-machine: vault_root, optional data_root,
-                                                    optional projects_file)  — written by `labkit init`
+                                                    optional projects_file)  — written by `figtracer init`
   2. env overrides  LABKIT_CONFIG, LABKIT_VAULT_ROOT
-  3. project registry  projects.yaml  (--config arg > user-config 'projects_file'
+  3. project registry  projects.yaml  (--config arg > a folder-local figtracer-projects.yaml
+                                       > user-config 'projects_file'
                                        > ~/.config/labkit/projects.yaml > bundled config/projects.yaml)
+
+A folder-local registry is a `figtracer-projects.yaml` in the working directory or any folder
+above it, found the way git finds `.git`. It describes the folder it sits in, so its relative
+paths (`vault_root`, each project's `data_root`, `templates_dir`) are read against that folder,
+and its own `vault_root` wins over the user config and LABKIT_VAULT_ROOT. `figtracer demo`
+writes one; it is also how a project keeps its registry beside its data instead of in
+~/.config.
 
 `templates_dir` ships *with the package* (no config needed). Existing setups that put `vault_root`
 straight in their bundled `projects.yaml` still work (it's the last fallback).
@@ -23,6 +31,8 @@ _BUNDLED_PROJECTS = os.path.join(_PKG_ROOT, "config", "projects.yaml")
 _BUNDLED_EXAMPLE = os.path.join(_PKG_ROOT, "config", "projects.example.yaml")
 _BUNDLED_TEMPLATES = os.path.join(_PKG_ROOT, "templates")
 
+LOCAL_REGISTRY = "figtracer-projects.yaml"
+
 _USER_CONFIG = os.environ.get("LABKIT_CONFIG") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
     "labkit", "config.yaml",
@@ -37,26 +47,69 @@ def user_config() -> dict:
     return {}
 
 
+def find_local_registry(start: str | None = None) -> str | None:
+    """The nearest `figtracer-projects.yaml` at or above `start` (default: the working
+    directory), or None."""
+    d = os.path.abspath(start or os.getcwd())
+    while True:
+        candidate = os.path.join(d, LOCAL_REGISTRY)
+        if os.path.isfile(candidate):
+            return candidate
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def _against(base: str, value: str) -> str:
+    """`value` with `~` expanded, read against `base` when it is relative."""
+    value = os.path.expanduser(str(value))
+    return value if os.path.isabs(value) else os.path.normpath(os.path.join(base, value))
+
+
+NO_REGISTRY = (
+    "figtracer: no project registry found. figtracer finds experiments through a registry "
+    "that says where notes and data live. Either:\n"
+    "  - run `figtracer init --vault-root <notes folder>` once per machine, then add your "
+    "projects to the projects.yaml it seeds; or\n"
+    f"  - put a {LOCAL_REGISTRY} in this folder or a parent (`figtracer demo` writes one "
+    "you can copy).")
+
+
 def load(path: str | None = None) -> dict:
     """Resolve and load the project registry, with vault_root + templates_dir filled in."""
     uc = user_config()
+    local = None if path else find_local_registry()
     candidates = [
         path,                                                            # explicit --config
+        local,                                                          # folder-local registry
         uc.get("projects_file"),                                        # user-config pointer
         os.path.join(os.path.dirname(_USER_CONFIG), "projects.yaml"),   # alongside user config
         _BUNDLED_PROJECTS,                                              # bundled fallback (single-user)
     ]
     proj_path = next((p for p in candidates if p and os.path.exists(p)), None)
     if proj_path is None:
-        raise SystemExit("labkit: no project registry found. Run `labkit init`, then edit your "
-                         "projects.yaml (copied from config/projects.example.yaml).")
+        raise SystemExit(NO_REGISTRY)
     with open(proj_path) as fh:
         cfg = yaml.safe_load(fh) or {}
 
-    vault = os.environ.get("LABKIT_VAULT_ROOT") or uc.get("vault_root") or cfg.get("vault_root")
+    if os.path.basename(proj_path) == LOCAL_REGISTRY:
+        # A folder-local registry, found or passed, describes the folder it sits in.
+        base = os.path.dirname(os.path.abspath(proj_path))
+        if cfg.get("vault_root"):
+            cfg["vault_root"] = _against(base, cfg["vault_root"])
+        if cfg.get("templates_dir"):
+            cfg["templates_dir"] = _against(base, cfg["templates_dir"])
+        for proj in (cfg.get("projects") or {}).values():
+            if isinstance(proj, dict) and proj.get("data_root"):
+                proj["data_root"] = _against(base, proj["data_root"])
+        vault = cfg.get("vault_root") or os.environ.get("LABKIT_VAULT_ROOT") or uc.get("vault_root")
+    else:
+        vault = os.environ.get("LABKIT_VAULT_ROOT") or uc.get("vault_root") or cfg.get("vault_root")
     if not vault:
-        raise SystemExit("labkit: no vault_root configured. Run `labkit init` (or set "
-                         "LABKIT_VAULT_ROOT / put vault_root in your projects.yaml).")
+        raise SystemExit("figtracer: no vault_root configured. Run `figtracer init --vault-root "
+                         "<notes folder>` (or set LABKIT_VAULT_ROOT, or put vault_root in your "
+                         "projects.yaml).")
     cfg["vault_root"] = os.path.expanduser(vault)
     cfg["templates_dir"] = os.path.expanduser(cfg.get("templates_dir") or _BUNDLED_TEMPLATES)
     if uc.get("data_root"):
@@ -92,7 +145,7 @@ def note_dirs(proj: dict, vault_root: str | None = None) -> list[str]:
     root = vault_root or proj.get("_vault_root") or ""
     v = proj.get("vault_dir")
     vs = [v] if isinstance(v, str) else list(v or [])
-    return [os.path.join(root, os.path.expanduser(str(x))) for x in vs]
+    return [os.path.normpath(os.path.join(root, os.path.expanduser(str(x)))) for x in vs]
 
 
 def objects_lockfile(data_dir: str) -> str:

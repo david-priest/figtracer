@@ -6,6 +6,8 @@ redistribute the data — you download it yourself from the Zenodo records below
 
 ## MPN — myeloproliferative neoplasm PBMC (R / seekit arm)
 
+The R arm clusters with [CATALYST](https://bioconductor.org/packages/CATALYST/) and plots with [seekit](https://github.com/david-priest/seekit); `README.md` says how to install both.
+
 - **Data:** Zenodo record `10.5281/zenodo.7982165` — a ready-to-use `SingleCellExperiment`
   (`MPN_sce.RData`), ~211k cells × 36 markers, `condition` = JAK2 vs Non_JAK2.
 - **Source paper:** Sun J, Choy D, Sompairac N, Jamshidi S, Mishto M, Kordasti S.

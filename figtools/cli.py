@@ -53,7 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     pc = sub.add_parser("check", help="journal QC linter")
     pc.add_argument("svg")
-    pc.add_argument("--journal", default="sci_immunol")
+    pc.add_argument("--journal", default=None,
+                    help="journal profile key; default FIGTRACER_JOURNAL, else "
+                         "figtools.journal in config.yaml, else sci_immunol")
     pc.add_argument("--width", help="expected column width key (single/oneandhalf/full) or cm")
     pc.add_argument("--spec", help="spec YAML for data-safety check vs sources")
     pc.add_argument("--warn-only", action="store_true")

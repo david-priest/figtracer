@@ -91,12 +91,16 @@ def rebuild(project: str, cfg: dict | None = None, stamp: str | None = None) -> 
         "",
         "## All experiments",
         _table(rows) if rows else "_none — run `labkit new --project "
-        + project + " \"title\"`_",
+        + project + " --id " + project + "-<short-descriptor> \"title\"`_",
         "",
         "## Related",
         "  ".join(p.get("related", [])) or "_none_",
         "",
     ]
+    if not p.get("dashboard"):
+        # A project without a dashboard (the demo's registry, a copy of it) has nothing to
+        # write; `figtracer new` calls this after every scaffold and must not fail on it.
+        return {"dashboard": None, "n_experiments": len(rows), "active": len(active)}
     dash_path = os.path.join(p["_vault_root"], p["dashboard"])
     os.makedirs(os.path.dirname(dash_path), exist_ok=True)
     with open(dash_path, "w") as fh:

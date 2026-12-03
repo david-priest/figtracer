@@ -22,7 +22,7 @@ import sys
 
 from figtracer import context
 from figtracer.manifest import TABLE, append_entry
-from figtracer.savefig import _default_outputs, _git, _notebook_path
+from figtracer.savefig import _default_outputs, _git, _notebook_path, _script_path
 
 
 def _write_csv(df, path: str) -> tuple[int, list[str]]:
@@ -58,6 +58,7 @@ def savetable(df, title: str, *, embed: bool = True, channel: str = "note",
     chunk = chunk or context.get(context.CHUNK)
     context.require("savetable", nb, chunk)
     outputs = outputs or context.get(context.OUTPUTS) or _default_outputs(nb)
+    nb = nb or _script_path()
     os.makedirs(outputs, exist_ok=True)
     fname = f"{title}.csv"
     n_rows, cols = _write_csv(df, os.path.join(outputs, fname))
