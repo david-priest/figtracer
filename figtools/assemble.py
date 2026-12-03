@@ -9,7 +9,7 @@ Free placement is also supported per-panel via at_cm:[x,y] + width_cm.
 
 Spec example:
     figure: Fig4
-    journal: sci_immunol
+    journal: generic                     # default sci_immunol; see docs/MULTIPANEL.md
     artboard: {width: full, height: auto}   # width: journal key or cm number
     manifest: "/path/to/search/root"        # to resolve `src` titles -> files
     margin_pt: 4
@@ -59,7 +59,7 @@ def _load_panel(src: str, manifest_root: str | None, prefix: str, font: str,
 
 
 def assemble(spec: dict, out: str) -> dict:
-    jrnl = journals.get_journal(spec.get("journal", "sci_immunol"))
+    jrnl = journals.get_journal(spec.get("journal") or journals.default_journal())
     art = spec.get("artboard", {}) or {}
     W = units.cm_to_pt(jrnl.width_cm(str(art.get("width", "full"))))
     margin = float(spec.get("margin_pt", 4))

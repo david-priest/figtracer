@@ -22,7 +22,8 @@ The notebook, chunk and outputs root come from `notebook=` / `chunk=` / `outputs
 the execution context (`FIGTRACER_NOTEBOOK`, `FIGTRACER_CHUNK`, `FIGTRACER_OUTPUTS`,
 docs/EXECUTION_CONTEXT.md), then `ipynbname` for the notebook if it is installed; with no
 outputs root, the `outputs/` of the first folder at or above the notebook (else the working
-directory) holding `.here`, an `*.Rproj` file or `.git`. A save with no `title` takes the
+directory) holding `.here`, an `*.Rproj` file or `.git`. A save from a script run as
+`python <script>.py` records the script as its notebook, after the outputs root is found. A save with no `title` takes the
 chunk, else "figure"; Jupyter has no chunk label, so set `title` there.
 """
 from __future__ import annotations
@@ -82,6 +83,16 @@ def _notebook_path() -> str | None:
         return str(ipynbname.path())
     except Exception:
         return None
+
+
+def _script_path() -> str | None:
+    """The file `python <script>.py` is running, or None: a console, Jupyter (whose
+    `__main__` has no file), `python -m` (`__main__.py`) and figrun's engine (whose chunk
+    namespace has no file) are not scripts."""
+    f = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not f or not f.endswith(".py") or os.path.basename(f) == "__main__.py":
+        return None
+    return os.path.abspath(f)
 
 
 def _mpl_figure(fig):
@@ -169,6 +180,9 @@ def savefig(fig=None, title: str | None = None, *, w: float | None = None, h: fl
     context.require("savefig", nb, chunk)
     title = title or chunk or "figure"
     outputs = outputs or context.get(context.OUTPUTS) or _default_outputs(nb)
+    # A plain script is recorded as the notebook once the outputs root is found, which for
+    # a script stays the working directory's.
+    nb = nb or _script_path()
     nb_stem = os.path.splitext(os.path.basename(nb))[0] if nb else "session"
     day = datetime.date.today().isoformat()
     subdir = f"{day}_{nb_stem}"

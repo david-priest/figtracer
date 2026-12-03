@@ -6,9 +6,14 @@ Mac, but this transform is pinned here so the "drop Log / flatten Obsidian synta
 contract can't silently regress.
 """
 from pathlib import Path
+import re
 import subprocess
 
+import pytest
+
 from figtracer import export
+
+PDF = b"%PDF-1.4\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n"
 
 NOTE = """---
 experiment_id: ABC-1
@@ -85,6 +90,8 @@ def test_render_pdf_uses_shared_chrome_discovery_and_portable_uri(tmp_path, monk
             seen["markdown"] = Path(cmd[1]).read_bytes()
             html_path = Path(cmd[cmd.index("-o") + 1])
             html_path.write_text("<p>rendered</p>", encoding="utf-8")
+        else:
+            Path(cmd[-2].split("=", 1)[1]).write_bytes(PDF)
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(export, "_find", lambda name: "/portable/pandoc" if name == "pandoc" else None)
@@ -98,3 +105,80 @@ def test_render_pdf_uses_shared_chrome_discovery_and_portable_uri(tmp_path, monk
     assert chrome_cmd[-1].startswith("file://")
     assert "\\" not in chrome_cmd[-1]
     assert seen["markdown"] == "café\n".encode()
+
+
+def test_print_css_fits_wide_tables_to_the_page():
+    """pandoc's own stylesheet makes a table a block that clips what is wider than the page; a
+    table may not exceed the page, its text is smaller than the body's, and a cell may break
+    anywhere, which lowers a column's minimum width so the table can shrink."""
+    rules = dict(re.findall(r"^([^{}\n]+?)\s*\{([^}]*)\}", export._PRINT_CSS, re.M))
+    table, cells = rules["table"], rules["th, td"]
+    assert "max-width: 100%" in table
+    size = float(re.search(r"font-size:\s*([\d.]+)pt", table).group(1))
+    body = float(re.search(r"font-size:\s*([\d.]+)pt", rules["body"]).group(1))
+    assert size < 9 and size < body
+    assert "overflow-wrap: anywhere" in cells
+
+
+def test_last_heading_skips_code_fences_and_markup():
+    md = "# Title\n\n## 2. **Results** for [the B cells](x.md)\n\n```r\n# a comment, not a heading\n```\n"
+    assert export.last_heading(md) == "2. Results for the B cells"
+    assert export.last_heading("no headings here\n") is None
+
+
+def test_pdf_problem(tmp_path, monkeypatch):
+    pdf = tmp_path / "a.pdf"
+    assert export.pdf_problem(str(pdf), None) == "no PDF was written"
+    pdf.write_bytes(b"<html>")
+    assert "not a PDF" in export.pdf_problem(str(pdf), None)
+    pdf.write_bytes(PDF[:-7])                                       # cut before the trailer
+    assert "ends early" in export.pdf_problem(str(pdf), None)
+    pdf.write_bytes(PDF)
+    assert export.pdf_problem(str(pdf), None) is None
+    monkeypatch.setattr(export, "_pdf_text", lambda _p: "Intro\n6. Files in the\nshared folder\n")
+    assert export.pdf_problem(str(pdf), "6. Files in the shared folder") is None
+    assert "last heading" in export.pdf_problem(str(pdf), "7. Appendix")
+
+
+def _fake_tools(monkeypatch, chrome_status, chrome_writes):
+    def fake_run(cmd, **_kwargs):
+        if cmd[0] == "/portable/pandoc":
+            Path(cmd[cmd.index("-o") + 1]).write_text("<p>rendered</p>", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0)
+        if chrome_writes is not None:
+            Path(cmd[-2].split("=", 1)[1]).write_bytes(chrome_writes)
+        return subprocess.CompletedProcess(cmd, chrome_status)
+
+    monkeypatch.setattr(export, "_find", lambda name: "/portable/pandoc" if name == "pandoc" else None)
+    monkeypatch.setattr(export, "find_chrome", lambda: "/portable/chromium")
+    monkeypatch.setattr(export.subprocess, "run", fake_run)
+    monkeypatch.setattr(export, "_pdf_text", lambda _p: "Intro ... Last section End.")
+
+
+def test_complete_pdf_kept_when_chrome_exits_non_zero(tmp_path, monkeypatch, capsys):
+    _fake_tools(monkeypatch, chrome_status=2, chrome_writes=PDF)
+    out = tmp_path / "out.pdf"
+    export.render_pdf("# Note\n\n## Last section\n\nEnd.\n", str(out), str(tmp_path), "Title")
+    assert out.read_bytes() == PDF
+    assert "status 2; the PDF is complete" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("written", [None, PDF[:-7]])
+def test_incomplete_pdf_raises_and_an_earlier_pdf_is_not_taken_for_it(tmp_path, monkeypatch, capsys, written):
+    """No PDF, or one cut short: CalledProcessError as before, and the PDF already at the output
+    path from an earlier export is left as it was rather than accepted."""
+    _fake_tools(monkeypatch, chrome_status=2, chrome_writes=written)
+    out = tmp_path / "out.pdf"
+    out.write_bytes(b"%PDF-1.4 earlier export\n%%EOF\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        export.render_pdf("# Note\n\n## Last section\n", str(out), str(tmp_path), "Title")
+    assert out.read_bytes() == b"%PDF-1.4 earlier export\n%%EOF\n"
+    assert "Chrome exited with status 2 and" in capsys.readouterr().err
+
+
+def test_pdf_lacking_the_last_heading_is_refused(tmp_path, monkeypatch):
+    _fake_tools(monkeypatch, chrome_status=2, chrome_writes=PDF)
+    monkeypatch.setattr(export, "_pdf_text", lambda _p: "Intro only")
+    with pytest.raises(subprocess.CalledProcessError):
+        export.render_pdf("# Note\n\n## Last section\n", str(tmp_path / "out.pdf"), str(tmp_path), "Title")
+    assert not (tmp_path / "out.pdf").exists()

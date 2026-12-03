@@ -49,7 +49,7 @@ In Python a bare call, or one qualified by `figtracer.`, counts as a save; an at
 
 ### Session logging
 
-`QMD006` asks an internal notebook to start a session log, so that interactive runs leave a console record that `slog` and `notecheck` can read. It is a `policy` warning, never an execution failure: a run does not need the notebook to open a log. It is satisfied by a call, in an evaluated chunk, to any name on the logger list. The list is seekit's `start_session_log` by default; add other loggers in `~/.config/labkit/config.yaml`:
+`QMD006` asks an internal notebook to start a session log, so that interactive runs leave a console record that `slog` and `notecheck` can read. It is a `policy` warning, never an execution failure: a run does not need the notebook to open a log. It is satisfied by a call, in an evaluated chunk, to any name on the logger list. The list is [seekit](https://github.com/david-priest/seekit)'s `start_session_log` by default; add other loggers in `~/.config/labkit/config.yaml`:
 
 ```yaml
 session_loggers: [open_run_log, logging.basicConfig]   # added to start_session_log

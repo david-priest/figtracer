@@ -1,11 +1,10 @@
-"""`labkit new --project DEMO "title"` — scaffold a fully cross-linked experiment object."""
+"""`labkit new --project DEMO --id DEMO-pilot "title"` — scaffold a fully cross-linked experiment object."""
 from __future__ import annotations
 
 import glob
 import json
 import os
 import re
-import string
 import sys
 from datetime import datetime
 
@@ -14,11 +13,6 @@ from . import config
 
 def glob_qmds(folder: str) -> list[str]:
     return glob.glob(os.path.join(folder, "**", "*.qmd"), recursive=True)
-
-
-def _slug(title: str) -> str:
-    s = re.sub(r"[^\w\s-]", "", title).strip().lower()
-    return re.sub(r"[\s_]+", "-", s)[:48] or "experiment"
 
 
 def _check_id(exp_id: str, vault_exp_dir: str) -> str:
@@ -44,21 +38,6 @@ def _check_id(exp_id: str, vault_exp_dir: str) -> str:
     return exp_id
 
 
-def _next_id(vault_exp_dir: str, project: str, date: str) -> str:
-    """PROJ-YYYY-MM-DD-<A,B,...> — next free letter for the day."""
-    base = f"{project}-{date}-"
-    used = set()
-    if os.path.isdir(vault_exp_dir):
-        for name in os.listdir(vault_exp_dir):
-            m = re.match(re.escape(base) + r"([A-Z])", name)
-            if m:
-                used.add(m.group(1))
-    for letter in string.ascii_uppercase:
-        if letter not in used:
-            return base + letter
-    return base + "Z"
-
-
 def _fill(template: str, mapping: dict) -> str:
     for k, v in mapping.items():
         template = template.replace("{{" + k + "}}", str(v))
@@ -76,8 +55,8 @@ def _fill(template: str, mapping: dict) -> str:
 # so opts_current$get("label") and f2()'s title fallback are unaffected.
 #
 # The default notebook names no lab package: the savers come from the installed figtracer, and
-# ggplot2 is the only library it loads. A lab's own setup is an analysis template, as the Wing Lab
-# one is (`seekit`), chosen per experiment or by `analysis_template` in the user config.
+# ggplot2 is the only library it loads. A lab's own setup is an analysis template, as the shipped
+# `seekit` one is, chosen per experiment or by `analysis_template` in the user config.
 def _qmd_stub(exp_id: str, title: str, data_dir: str, platform: str = "other",
               r_dir: str | None = None) -> str:
     # The experiment's R/ folder, beside data/: functions kept there as .R files are
@@ -131,6 +110,34 @@ if (dir.exists(r_dir)) for (f in list.files(r_dir, pattern = "[.][Rr]$", full.na
 
 
 
+class AnalysisTemplateError(ValueError):
+    """A refusal about the analysis template itself: its name, its file, or a notebook it
+    would replace. `run` names `analysis_template` in config.yaml as the source only for
+    these, since any other refusal (an id in use, a bad --id) has nothing to do with it."""
+
+
+# The lab note a project writes when its registry entry names no `template:`.
+DEFAULT_NOTE_TEMPLATE = "analysis_note"
+
+
+def _note_template(p: dict) -> tuple[str, str]:
+    """(name, path) of the lab-note template a project writes, resolved before anything is
+    created. A registry entry without `template:` raised KeyError after the experiment's
+    folders were made, so a re-run refused the half-made experiment's id."""
+    name = p.get("template") or DEFAULT_NOTE_TEMPLATE
+    dirs = [d for d in dict.fromkeys([p.get("_templates_dir"), config._BUNDLED_TEMPLATES]) if d]
+    for d in dirs:
+        path = os.path.join(d, f"{name}.md")
+        if os.path.isfile(path):
+            return name, path
+    known = sorted({os.path.basename(f)[:-len(".md")]
+                    for d in dirs for f in glob.glob(os.path.join(d, "*.md"))})
+    raise ValueError(
+        f"project {p.get('_name')}: no note template {name}.md in {' or '.join(dirs)}. Set "
+        f"`template:` in the project's registry entry to one of: "
+        f"{', '.join(known) if known else '(none)'}.")
+
+
 def _analysis_template(name: str, templates_dirs: list) -> tuple[str, str | None]:
     """Resolve an opt-in analysis template to `<name>.qmd` and, if it ships one, its run plan.
 
@@ -143,7 +150,7 @@ def _analysis_template(name: str, templates_dirs: list) -> tuple[str, str | None
     scaffolds the notebook alone.
     """
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name or ""):
-        raise ValueError(
+        raise AnalysisTemplateError(
             f"--analysis-template {name!r} is not a template name: use letters, digits, dash "
             "and underscore only (the file is looked up as <name>.qmd).")
     dirs = [d for d in dict.fromkeys(templates_dirs) if d]
@@ -157,7 +164,7 @@ def _analysis_template(name: str, templates_dirs: list) -> tuple[str, str | None
     # The template that loads seekit was renamed `seekit` in 0.5.0. Its old name is not
     # written here (the public tree may not hold it), so every unknown name is told the new one;
     # a configured old name is refused, never replaced by the generic stub.
-    raise ValueError(
+    raise AnalysisTemplateError(
         f"--analysis-template {name!r}: no {name}.qmd in {' or '.join(dirs)}. "
         f"Available: {', '.join(known) if known else '(none)'}. The notebook setup that loads "
         f"seekit is the template `seekit`, its name since 0.5.0 (`analysis_template: seekit` "
@@ -189,8 +196,8 @@ def _fill_runplan(template: str, mapping: dict) -> str:
 def _ensure_here_marker(data_base, exp_id):
     """Write the `.here` file that anchors here::here() to THIS experiment.
 
-    Without it, seekit's set_project_root.R walks up past the experiment folder to the first
-    ancestor that looks like a project root — which is the PROJECT directory, because it holds
+    Without it, here::here() (and any project-root helper that works the same way) walks up
+    past the experiment folder to the first ancestor that looks like a project root — which is the PROJECT directory, because it holds
     .git — and here::i_am("analysis/<exp>.qmd") then fails with "Could not find associated
     project in working directory or any parent directory".
 
@@ -205,15 +212,15 @@ Three experiments in a series each had one and the fourth did not, so the fourth
         return
     with open(marker, "w", encoding="utf-8") as handle:
         handle.write(
-            f"{exp_id} — experiment root. Anchors here::here() and seekit's set_project_root.R\n"
-            f"to THIS folder. Without it they walk up to the project root (which has .git) and\n"
+            f"{exp_id} — experiment root. Anchors here::here() to THIS folder. Without it,\n"
+            f"here::here() walks up to the project root (which has .git) and\n"
             f'here::i_am("analysis/{exp_id}.qmd") fails with "Could not find associated project".\n')
 
 
 def _ensure_render_gitignored(exp_root: str) -> None:
     """Keep the figtracer render layer out of git. f2/figtracer write per-render snapshot
-    qmds, ``sessioninfo.txt``, and image renders (svg/png/pdf — including large ``plot_spill``
-    PNGs) into ``outputs/<dated>/``; only ``outputs/MANIFEST.jsonl`` is durable figure
+    qmds, ``sessioninfo.txt``, and image renders (svg/png/pdf, some of them large) into
+    ``outputs/<dated>/``; only ``outputs/MANIFEST.jsonl`` is durable figure
     provenance and stays tracked. Without this, ``figtracer sync``'s ``git add -A`` sweeps the
     whole regenerable render layer into the repo. Appends an idempotent managed block when a
     project already has its own ``.gitignore``; user-written rules are never replaced."""
@@ -231,7 +238,7 @@ def _ensure_render_gitignored(exp_root: str) -> None:
         "# figtracer render layer: per-render snapshot qmds, sessioninfo, and image\n"
         "# renders under outputs/<dated>/ are regenerable. MANIFEST.jsonl is the committed\n"
         "# figure provenance and stays tracked; this keeps `figtracer sync`'s `git add -A`\n"
-        "# from sweeping large renders (e.g. plot_spill PNGs) into the repo.\n"
+        "# from sweeping large renders into the repo.\n"
         "outputs/*/\n"
         "!outputs/MANIFEST.jsonl\n"
     )
@@ -302,8 +309,29 @@ def _ensure_deck_gitignored(exp_root: str) -> None:
 def new(project: str, title: str, platform: str | None = None,
         cfg: dict | None = None, stamp: str | None = None,
         existing_data: str | None = None, exp_id: str | None = None,
-        analysis_template: str | None = None) -> dict:
+        analysis_template: str | None = None, protocol_from: str | None = None,
+        protocol_library: str | None = None) -> dict:
     p = config.project(project, cfg)
+    # The id is the experiment's name: the folder in both roots and the hub note's filename.
+    # It is required, and checked before anything is created. A generated
+    # `<PROJECT>-<date>-<letter> <title slug>` was renamed by hand after every scaffold, to
+    # `<PROJECT>-<short descriptor>` with the folder named by the id alone.
+    if not exp_id or not exp_id.strip():
+        raise ValueError(
+            "--id is required: name the experiment <PROJECT>-<short descriptor> "
+            f"(e.g. {project}-pilot). The folder in both roots and the note are named by the id "
+            "alone; the title is the note's heading.")
+    # A protocol copied from the library goes into the new protocol/ folder, which --data-dir
+    # does not create; it is refused before anything is written.
+    if protocol_from is not None:
+        if existing_data:
+            raise ValueError(
+                "--protocol-from writes protocol/ in a fresh experiment and cannot be combined "
+                "with --data-dir, which keeps the folder the run already has.")
+        if not protocol_library:
+            raise ValueError(
+                "--protocol-from needs the protocol library folder (the one holding index.json): "
+                f"set protocol_library in {config._USER_CONFIG}.")
     # An analysis template is opt-in and is resolved before anything is created, so a mistyped
     # name is a clear error and not a half-scaffolded tree spread across the vault and the data
     # root. Without it the notebook is the generic stub, `_qmd_stub`.
@@ -315,6 +343,7 @@ def new(project: str, title: str, platform: str | None = None,
                 "combined with --data-dir, which keeps the notebook the run folder already has.")
         template_qmd, template_plan = _analysis_template(
             analysis_template, [p.get("_templates_dir"), config._BUNDLED_TEMPLATES])
+    note_template, tmpl_path = _note_template(p)
     now = datetime.strptime(stamp, "%Y-%m-%d") if stamp else datetime.now()
     date = now.strftime("%Y-%m-%d")
     day = now.strftime("%a %y%m%d")
@@ -323,18 +352,17 @@ def new(project: str, title: str, platform: str | None = None,
     vault_root = p["_vault_root"]
     vault_exp_dir = config.note_dirs(p, vault_root)[0]   # primary = first entry
     os.makedirs(vault_exp_dir, exist_ok=True)
-    # A hand-supplied id wins. Some projects number their runs by hand (EXP01..EXP04)
-    # and were renaming the generated PROJECT-YYYY-MM-DD-A tree in both roots after every
-    # scaffold. Renaming was always safe -- the hub is resolved by its `role: hub` frontmatter,
-    # not its filename -- but it is a manual step that can be skipped instead.
-    explicit_id = bool(exp_id)
-    exp_id = _check_id(exp_id, vault_exp_dir) if exp_id else _next_id(vault_exp_dir, project, date)
-    slug = _slug(title)
-    # A hand-supplied id is already the name the lab uses. Appending the title slug to it
-    # produces `PROJ-cell-assay cell-assay-across-runs`, where the second half only repeats
-    # the first -- so the folders were being renamed by hand after every scaffold.
-    # Generated ids keep the slug: `PROJ-2026-09-04-A` alone says nothing about the work.
-    folder_name = exp_id if explicit_id else f"{exp_id} {slug}"
+    exp_id = _check_id(exp_id, vault_exp_dir)
+    # The id alone names the folder. Appending the title slug to it produces
+    # `PROJ-cell-assay cell-assay-across-runs`, where the second half only repeats the first.
+    folder_name = exp_id
+
+    # The library entry is read and checked here, before the note folder is made, for the same
+    # reason the template name is checked early; the files are written with the tree below.
+    protocol_plan = None
+    if protocol_from is not None:
+        from . import protocol_library as plib
+        protocol_plan = plib.plan(protocol_library, protocol_from, exp_id, date)
 
     # A template never replaces a notebook or a run plan that is already there. Checked here,
     # before the note folder is made, for the same reason the template name is checked early.
@@ -343,7 +371,7 @@ def new(project: str, title: str, platform: str | None = None,
         clash = [f for f in (f"{exp_id}.qmd", f"{exp_id}.runplan.json")
                  if os.path.exists(os.path.join(target, f))]
         if clash:
-            raise ValueError(
+            raise AnalysisTemplateError(
                 f"--analysis-template: {target} already holds {' and '.join(clash)}; "
                 "the template is only written into an experiment that has no notebook yet.")
 
@@ -405,24 +433,46 @@ def new(project: str, title: str, platform: str | None = None,
             os.makedirs(d, exist_ok=True)
         _ensure_here_marker(data_base, exp_id)
         _ensure_render_gitignored(data_base)
+        protocol_path = plib.write(protocol_plan, data_base) if protocol_plan else None
         qmd_path = os.path.join(analysis_dir, f"{exp_id}.qmd")
         panel_block = "_Antibody/metal panel, sample list, conditions. Lives in the protocol sheet; summarise here._"
         sample_block = ""
         samples_yaml = "[]"
 
     # fill + write the lab note
-    tmpl_path = os.path.join(p["_templates_dir"], p["template"] + ".md")
     with open(tmpl_path) as fh:
         tmpl = fh.read()
     note = _fill(tmpl, {
         "exp_id": exp_id, "project": project, "title": title, "platform": platform,
         "panel_ref": f"{exp_id} panel", "data_dir": data_dir, "analysis_qmd": qmd_path,
-        "exports_dir": exports_dir, "date": date, "day": day, "template": p["template"],
+        "exports_dir": exports_dir, "date": date, "day": day, "template": note_template,
         "context": p.get("context", "").strip(), "related": " · ".join(p.get("related", [])),
         "samples": samples_yaml, "panel_block": panel_block, "sample_block": sample_block,
     })
     with open(note_path, "w") as fh:
         fh.write(note)
+    # A note template may ship a run record beside it, `<template>.run_record.md`; the wet-lab
+    # one does. The bench record is its own note, `<id> — run record.md` (`role: run`), next to
+    # the hub, which links it from its section 2 rather than holding it.
+    # Its numbers come from the bench, so it carries `<!-- notecheck:off -->`.
+    run_record_path = None
+    # Beside the note template actually used: a project with no `template:` key gets the
+    # default note template (#199), which may come from the bundled templates.
+    run_tmpl = os.path.splitext(tmpl_path)[0] + ".run_record.md"
+    if os.path.isfile(run_tmpl):
+        run_record_path = os.path.join(note_folder, f"{exp_id} — run record.md")
+        with open(run_tmpl, encoding="utf-8") as fh:
+            record = _fill(fh.read(), {
+                "exp_id": exp_id, "project": project, "title": title, "platform": platform,
+                "hub": os.path.splitext(os.path.basename(note_path))[0], "date": date})
+        with open(run_record_path, "w", encoding="utf-8") as fh:
+            fh.write(record)
+    # A note with a carry-forward section receives its predecessor's: the experiment the
+    # --protocol-from entry came from, else the project's newest earlier one.
+    from . import carry_forward
+    received_from = carry_forward.add(
+        note_path, cfg if cfg is not None else config.load(), project, exp_id, date,
+        protocol_plan["source_protocol"] if protocol_plan else None)
     runplan_path = None
     if template_qmd:
         # The notebook and its run plan are filled from the same mapping, so the plan's `qmd`
@@ -448,6 +498,15 @@ def new(project: str, title: str, platform: str | None = None,
 
     res = {"experiment_id": exp_id, "note": note_path, "data_dir": data_dir,
            "analysis_qmd": qmd_path, "exports_dir": exports_dir}
+    # Reported only for a template that has a run record, so other scaffolds print as before.
+    if run_record_path:
+        res["run_record"] = run_record_path
+    # Reported only when asked for or written, so a plain scaffold prints what it always did.
+    if received_from:
+        res["carry_forward_received"] = received_from
+    if protocol_plan:
+        res["protocol"] = protocol_path
+        res["protocol_from"] = protocol_plan["entry"]
     # Reported only when a template was asked for, so a plain scaffold prints what it always did.
     if template_qmd:
         res["analysis_template"] = analysis_template
@@ -466,20 +525,31 @@ def run(args) -> int:
     configured = analysis_template is None and not existing_data
     if configured:
         analysis_template = config.user_config().get("analysis_template") or None
+    protocol_from = getattr(args, "protocol_from", None)
     try:
         res = new(args.project, args.title, platform=args.platform, cfg=cfg, stamp=args.stamp,
                   existing_data=existing_data,
                   exp_id=getattr(args, "exp_id", None),
-                  analysis_template=analysis_template)
+                  analysis_template=analysis_template, protocol_from=protocol_from,
+                  protocol_library=config.user_config().get("protocol_library")
+                  if protocol_from is not None else None)
     except ValueError as err:
         # A refusal, not a crash: an unknown template (a configured one renamed since, a
         # typo), a bad --id, a template with --data-dir. Nothing has been written yet.
         where = f"analysis_template in {config._USER_CONFIG}: " \
-            if configured and analysis_template else ""
+            if configured and analysis_template and isinstance(err, AnalysisTemplateError) \
+            else ""
         print(f"figtracer new: {where}{err}", file=sys.stderr)
         return 2
     from . import index_cmd
-    idx = index_cmd.rebuild(args.project, cfg=cfg)
-    res["dashboard"] = idx.get("dashboard")
+    # The experiment is complete at this point; the dashboard is a view of every experiment.
+    # Its failure is reported, not raised, so it never leaves an experiment that a re-run
+    # refuses as existing.
+    try:
+        res["dashboard"] = index_cmd.rebuild(args.project, cfg=cfg).get("dashboard")
+    except Exception as err:                       # noqa: BLE001 - reported, then carried on
+        res["dashboard"] = None
+        print(f"figtracer new: experiment created; the project dashboard was not rebuilt: "
+              f"{type(err).__name__}: {err}", file=sys.stderr)
     print(json.dumps(res, indent=2))
     return 0

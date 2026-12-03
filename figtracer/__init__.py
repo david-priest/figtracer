@@ -4,7 +4,7 @@ The umbrella dispatches to the installed sub-tools (labkit, figtools) and houses
 cross-cutting commands (`sync`, `protocol`). The standalone `labkit` / `figtools`
 console scripts keep working unchanged.
 """
-__version__ = "0.1.0"
+__version__ = "0.5.2"
 
 from figtracer.savefig import savefig  # noqa: E402  (Python arm of f2 -> MANIFEST)
 from figtracer.savetable import savetable  # noqa: E402  (Python arm of saveTable -> MANIFEST)

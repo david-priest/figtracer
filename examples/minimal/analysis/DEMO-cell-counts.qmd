@@ -1,0 +1,30 @@
+---
+title: "DEMO-cell-counts"
+---
+
+Each chunk has a `#| label:`, so `figtracer figrun` can run it by name, and saves through
+`savefig()` or `savetable()`, which append a record to `outputs/MANIFEST.jsonl`.
+
+```{python}
+#| label: setup
+#| figrun-role: setup
+from figtracer import savefig, savetable
+from figtracer.demo_chart import BarChart   # draws a PNG with the standard library; use matplotlib in real work
+
+COUNTS = {"Control": 12, "Treatment": 23, "Recovery": 15}
+BAR_COLOR = "#ea580c"
+```
+
+```{python}
+#| label: count-table
+rows = [{"condition": name, "cells": n} for name, n in COUNTS.items()]
+savetable(rows, "cell_counts")
+for name, n in COUNTS.items():
+    print(f"{name}: {n} cells")
+```
+
+```{python}
+#| label: count-figure
+chart = BarChart(COUNTS, color=BAR_COLOR, title="Cells recovered by condition")
+savefig(chart, title="cell_counts_bar", format="png", embed=True)
+```

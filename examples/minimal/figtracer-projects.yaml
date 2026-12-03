@@ -1,0 +1,11 @@
+# figtracer-demo registry: v1
+# A project registry for this folder only. figtracer finds it by walking up from the
+# working directory, the way git finds .git, so every command run in this folder uses it.
+# Its relative paths are read against this folder.
+vault_root: "Lab notes"              # where notes live (an Obsidian vault, or any folder)
+projects:
+  DEMO:
+    title: "figtracer demo"
+    vault_dir: "."                   # experiment notes, relative to vault_root
+    data_root: "Analysis"            # experiment folders: notebook, outputs/, data/
+    template: analysis_note          # the note template shipped with figtracer

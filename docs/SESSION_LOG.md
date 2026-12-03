@@ -10,7 +10,7 @@ The fixture `tests/fixtures/session_log/session.log` is a log written to this sp
 |---|---|---|
 | figtracer `resources/figrun.R` | writes | the run block of a figrun run: the run header with its `# notebook:` line, console output (a `sink(split = TRUE)`), messages, `[WARN]` and `[ERROR]` lines, and chunk markers. A `figrun --jobs` worker writes the same block without its header to a file of its own |
 | figtracer `resources/figrun_engine.py` | writes | the run block of a figrun run of Python chunks: the run header with `# python:` where R's has `# R:`, and its `# notebook:` line, console output (standard output and standard error copied to the file), `[WARN]` lines for warnings, an exception's traceback and its `[ERROR]` line, chunk markers, and under a chunk's marker one line for each IPython line magic it dropped from the chunk (`figrun: dropped line 1, the IPython magic ...`). A `figrun --jobs` worker writes the same block without its header to a file of its own |
-| seekit `start_session_log()` (`R/session_log.R`) | writes | in an interactive session: the run header, console output (a `sink(split = TRUE)`), messages, `[WARN]` and `[ERROR]` lines. Under figrun it writes nothing (below) |
+| [seekit](https://github.com/david-priest/seekit) `start_session_log()` (`R/session_log.R`) | writes | in an interactive session: the run header, console output (a `sink(split = TRUE)`), messages, `[WARN]` and `[ERROR]` lines. Under figrun it writes nothing (below) |
 | seekit `stop_session_log()` | writes | the close trailer |
 | seekit `claim_session()` | sets | the `seekit.session_owner` option seekit's header reads its `# notebook:` line from |
 | seekit `run_qmd_chunks()` (`R/run_qmd_chunks.R`) | writes | chunk markers, as messages |
@@ -57,6 +57,7 @@ figrun writes one run header per run. Every call to `start_session_log()` outsid
 - The rule character is U+2500 (`─`), twice on each side.
 - The stamp is local time, `%Y-%m-%d %H:%M:%S`. The readers take whatever stands between `Session log ` and ` ── #` as the run's stamp and do not parse it.
 - The header is the run line and the `# key: value` lines that follow it, up to the first line that does not start with `# `. Readers look no further than 12 lines.
+- `# user:` and `# host:` are the account and the machine that ran the notebook. The readers do not read them. A log that will be published, in a deposit or a public repository, is shared without them or with neutral values such as `user1` and `host1`.
 - `# notebook:` is always present in a figrun run, which knows the notebook it read the chunks from, and in seekit's header only when `claim_session()` has claimed the R session. Its value is the notebook's file name (`a.qmd`). A run without it is unattributed: `slog --notebook` leaves it out, and notecheck checks it against every notebook in the folder.
 - A run header written by `figrun --jobs` has `# R:     figrun --jobs, <n> workers`, or `# python: figrun --jobs, <n> workers` when the workers ran Python chunks, and a `# notebook:` line naming the notebook figrun read the chunks from.
 - A run header written by figrun's Python engine has `# python: <version> (<interpreter path>)` in place of the `# R:` line, as in `# python: 3.12.4 (/tmp/exp/.venv/bin/python)`. The readers do not read the key.

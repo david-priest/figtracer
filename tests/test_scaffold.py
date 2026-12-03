@@ -2,9 +2,11 @@
 
 Pins the contract that a scaffolded experiment ships a .gitignore excluding the regenerable
 render layer (``outputs/<dated>/``) while keeping ``outputs/MANIFEST.jsonl`` tracked, so
-``figtracer sync``'s ``git add -A`` can't sweep large renders (e.g. plot_spill PNGs) into the
+``figtracer sync``'s ``git add -A`` can't sweep large renders into the
 repo. ``tmp_path`` is a fresh temp dir per test, auto-cleaned.
 """
+import pytest
+
 from labkit import scaffold
 
 
@@ -131,13 +133,29 @@ def test_explicit_id_names_the_folder_by_the_id_alone(tmp_path):
     assert os.path.basename(os.path.dirname(res["note"])) == "DEMO-assay"
 
 
-def test_generated_id_keeps_the_title_slug(tmp_path):
-    """A generated id (DEMO-2026-09-07-A) says nothing about the work, so it keeps the slug."""
+@pytest.mark.parametrize("exp_id", [None, "", "  "])
+def test_new_refuses_without_an_id_and_creates_nothing(tmp_path, exp_id):
+    """A generated `DEMO-2026-09-07-A some-generated-experiment` was renamed by hand after
+    every scaffold, so the id is required. The refusal comes before any folder is made."""
+    with pytest.raises(ValueError, match="--id is required"):
+        _scaffold(tmp_path, "Some experiment", exp_id=exp_id)
+    assert not (tmp_path / "vault").exists() and not (tmp_path / "data").exists()
+
+
+def test_cli_new_without_an_id_exits_2_naming_the_convention(tmp_path, monkeypatch, capsys):
     import os
-    res = _scaffold(tmp_path, "Some generated experiment")
-    folder = os.path.basename(os.path.dirname(res["data_dir"]))
-    assert folder.startswith("DEMO-2026-09-07-A")
-    assert "some-generated-experiment" in folder
+    from labkit import cli
+    cfg = _registry(tmp_path)
+    cfg["templates_dir"] = os.path.join(os.path.dirname(scaffold.__file__), "templates")
+    monkeypatch.setattr(scaffold.config, "load", lambda path=None: cfg)
+    user = tmp_path / "user-config.yaml"
+    user.write_text("")
+    monkeypatch.setattr(scaffold.config, "_USER_CONFIG", str(user))
+    rc = cli.main(["new", "Some experiment", "--project", "DEMO", "--config", "unused.yaml"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert err.startswith("figtracer new: --id is required") and "DEMO-pilot" in err
+    assert not (tmp_path / "data").exists()
 
 
 def test_scaffolded_note_carries_the_runs_block(tmp_path):
@@ -148,8 +166,38 @@ def test_scaffolded_note_carries_the_runs_block(tmp_path):
     assert body.index("<!-- figtracer:runs:end -->") < body.index("# Log")
 
 
+def test_wetlab_scaffold_writes_the_run_record_beside_the_hub(tmp_path):
+    """The bench record is its own note, linked from the hub's section 2 (2026-12-03)."""
+    import os
+    from labkit import config as lkconfig
+    res = _scaffold(tmp_path, "A growing assay", exp_id="DEMO-assay")
+    record = res["run_record"]
+    assert os.path.dirname(record) == os.path.dirname(res["note"])
+    assert os.path.basename(record) == "DEMO-assay — run record.md"
+    fm = lkconfig.read_frontmatter(record)
+    assert fm["experiment_id"] == "DEMO-assay" and fm["role"] == "run"
+    assert fm["tags"] == ["DEMO", "CyTOF"]
+    body = open(record, encoding="utf-8").read()
+    assert "**Hub:** [[DEMO-assay]]" in body
+    assert body.index("<!-- notecheck:off -->") < body.index("## Day 0 (YYYY-MM-DD) —")
+    hub = open(res["note"], encoding="utf-8").read()
+    section2 = hub[hub.index("## 2. Wet-lab run"):hub.index("## 3. Analysis")]
+    assert "[[DEMO-assay — run record]]" in section2
+    assert lkconfig.read_frontmatter(res["note"])["role"] == "hub"
+
+
+def test_a_template_without_a_run_record_writes_none(tmp_path):
+    import os
+    cfg = _registry(tmp_path)
+    cfg["templates_dir"] = os.path.join(os.path.dirname(scaffold.__file__), "templates")
+    cfg["projects"]["DEMO"]["template"] = "methods_benchmark"
+    res = scaffold.new("DEMO", "A benchmark", cfg=cfg, stamp="2026-09-07", exp_id="DEMO-bench")
+    assert "run_record" not in res
+    assert sorted(os.listdir(os.path.dirname(res["note"]))) == ["DEMO-bench.md", "attachments"]
+
+
 def test_scaffold_writes_the_here_marker(tmp_path):
-    """Without `.here`, seekit's set_project_root.R walks up past the experiment folder to the
+    """Without `.here`, here::here() walks up past the experiment folder to the
     first ancestor that looks like a project root — which is the PROJECT directory, because it
     holds .git — and `here::i_am("analysis/<exp>.qmd")` then fails with "Could not find
     associated project in working directory or any parent directory".
@@ -209,16 +257,28 @@ def _cytof(tmp_path):
 
 
 def _chunks(qmd):
+    """The notebook's chunks, classified with its own `figrun:` front matter in force, as a
+    figrun run of it classifies them (the templates turn on the opt-in `cytof` preset)."""
     from figtracer import figrun
+    figrun.apply_config(*figrun.config_for(qmd, {}))
     return figrun.parse_chunks(qmd)
+
+
+@pytest.fixture(autouse=True)
+def _figrun_lists_reset():
+    yield
+    from figtracer import figrun
+    figrun.apply_config({})
 
 
 def test_plain_scaffold_is_unchanged_by_the_template_option(tmp_path):
     """Opt-in means opt-in: without the option the notebook is the generic stub, nothing
-    sits beside it, and the result carries the five keys it always did."""
+    sits beside it, and the result carries the five keys it always did, plus the wet-lab
+    template's run record."""
     import os
     res = _scaffold(tmp_path, "A plain run", exp_id="DEMO-plain")
-    assert list(res) == ["experiment_id", "note", "data_dir", "analysis_qmd", "exports_dir"]
+    assert list(res) == ["experiment_id", "note", "data_dir", "analysis_qmd", "exports_dir",
+                         "run_record"]
     assert os.listdir(os.path.dirname(res["analysis_qmd"])) == ["DEMO-plain.qmd"]
     body = open(res["analysis_qmd"], encoding="utf-8").read()
     assert body == scaffold._qmd_stub("DEMO-plain", "A plain run", res["data_dir"], "CyTOF")
@@ -620,7 +680,8 @@ def test_template_reads_each_sheet_as_csv_or_xlsx(tmp_path):
 # config. These pin both, and that the choice does not change the .gitignore of a plain scaffold.
 
 def _old_default_stub(exp_id, title, data_dir, platform):
-    """The notebook a plain `figtracer new` wrote before the `seekit` template, verbatim."""
+    """The notebook a plain `figtracer new` wrote before the `seekit` template, verbatim,
+    with the `figrun:` block that turns on the `cytof` preset now that it is opt-in."""
     return f'''---
 title: "{exp_id} — {title}"
 analysis:
@@ -628,6 +689,10 @@ analysis:
   role: mixed
   # Opt into collaborator/publication only after reviewing the derived view.
   share: [internal]
+figrun:
+  # The CyTOF and seekit processing calls are guarded: figrun runs a chunk that calls
+  # one only when it is named with --allow-expensive.
+  presets: [cytof]
 ---
 
 ```{{r}}
@@ -663,7 +728,7 @@ PLAIN_GITIGNORE = (
     "# figtracer render layer: per-render snapshot qmds, sessioninfo, and image\n"
     "# renders under outputs/<dated>/ are regenerable. MANIFEST.jsonl is the committed\n"
     "# figure provenance and stays tracked; this keeps `figtracer sync`'s `git add -A`\n"
-    "# from sweeping large renders (e.g. plot_spill PNGs) into the repo.\n"
+    "# from sweeping large renders into the repo.\n"
     "outputs/*/\n"
     "!outputs/MANIFEST.jsonl\n"
 )
@@ -785,13 +850,13 @@ def test_a_configured_template_that_no_longer_exists_is_refused_naming_seekit(
 
 def test_plain_new_without_a_configured_template(tmp_path, monkeypatch, capsys):
     """No option and no `analysis_template` in the user config: the generic stub, the five keys
-    the result always carried (plus the dashboard), and the .gitignore a plain scaffold always
-    wrote, byte for byte."""
+    the result always carried (plus the wet-lab run record and the dashboard), and the
+    .gitignore a plain scaffold always wrote, byte for byte."""
     import os
     res = _cli_new(tmp_path, monkeypatch, capsys, ["A plain run", "--id", "DEMO-scaffold"],
                    user_config="vault_root: /unused\n")
     assert list(res) == ["experiment_id", "note", "data_dir", "analysis_qmd", "exports_dir",
-                         "dashboard"]
+                         "run_record", "dashboard"]
     body = open(res["analysis_qmd"], encoding="utf-8").read()
     assert body == scaffold._qmd_stub("DEMO-scaffold", "A plain run", res["data_dir"], "CyTOF")
     root = os.path.dirname(res["data_dir"])

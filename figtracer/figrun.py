@@ -36,7 +36,7 @@ will differ:
     figrun:
       runner: rlog            # default: rlog if on PATH, else Rscript
       python: ~/venvs/lab/bin/python       # Python interpreter, after --python and <exp>/.venv
-      presets: [cytof]        # the default; [] turns the preset call lists off
+      presets: [cytof]        # opt in to a preset's call lists; the default is none
       expensive_calls_extra: [saveRDS]     # added to the list in force
       expensive_calls: [prepData2, cluster2, mergeClusters, qs_save]   # REPLACES the presets'
       reload_calls: [qs_read, readRDS]     # REPLACES the presets'
@@ -60,8 +60,8 @@ The expensive guard wins over a declared role: a chunk that calls a name on the
 expensive list in force is processing whatever it declares, and the run says so.
 
 The call lists come from named presets (PRESETS below). `cytof`, the CyTOF and
-seekit names, is on by default so that no guard weakens while notebooks move to
-explicit roles; `presets: []` turns it off. --explain says which preset classed a
+seekit names, is opt-in: `presets: [cytof]` in config.yaml, or in the front matter of a
+notebook (the `seekit` and `cytof_clustering` templates write it). --explain says which preset classed a
 chunk, and every run warns of a chunk calling a name a known preset guards that no
 list in force does (unguarded_calls).
 
@@ -143,18 +143,19 @@ DEFAULT_RELOAD_CALLS = ("qs_read",)
 
 # THE CALL LISTS ARE ONE LAB'S, SO THEY ARE A NAMED PRESET. The two lists above are
 # CyTOF and seekit function names; a notebook written against other packages calls
-# none of them and is classified by `#| figrun-role:` instead. `cytof` stays on by
-# default (DEFAULT_PRESETS) while notebooks move to explicit roles, so that no
-# processing guard weakens on the way; `figrun: {presets: []}` turns it off.
+# none of them and is classified by `#| figrun-role:` instead. `cytof` is opt-in:
+# `figrun: {presets: [cytof]}` in config.yaml or in a notebook's
+# front matter, as the `seekit` and `cytof_clustering` templates write it. A chunk that
+# calls one of its names while it is off is reported by unguarded_calls every run.
 PRESETS = {
     "cytof": {"expensive_calls": DEFAULT_EXPENSIVE_CALLS,
               "reload_calls": DEFAULT_RELOAD_CALLS},
 }
-DEFAULT_PRESETS = ("cytof",)
+DEFAULT_PRESETS: tuple[str, ...] = ()
 # The preset was renamed `cytof` in 0.5.0. A config still naming the old one is refused
 # by apply_config, which names `cytof` in every unknown-preset error rather than falling
 # back to no preset; the old name is not written here, since the public tree may not
-# hold it (dev/publish.sh).
+# hold it (the public build refuses it).
 RENAMED_PRESET_HINT = ("the CyTOF and seekit call lists are the preset cytof, its name "
                        "since 0.5.0")
 
@@ -168,8 +169,8 @@ ROLES = ("setup", "reload", "processing", "figure", "table")
 DEFAULT_FIGURE_SAVERS = ("f2", "saveFig")
 DEFAULT_TABLE_SAVERS = ("saveTable",)
 # AN `embed` LEFT OUT IS THE SAVER'S DEFAULT: FALSE for a figure saver and TRUE for a
-# table saver (David, 2026-11-02), as seekit's f2(), saveFig() and saveTable() and the
-# bundled savers default. So a figure save is for a note only when `embed = TRUE` is
+# table saver, as the bundled savers and seekit's f2(), saveFig() and saveTable()
+# default. So a figure save is for a note only when `embed = TRUE` is
 # written in the call, and a table save unless `embed = FALSE` is (Chunk.embeds,
 # Chunk.embeds_table); the MANIFEST reader takes the same defaults for an entry with no
 # `embed` (manifest.embedded).
@@ -198,8 +199,8 @@ MACHINE_KEYS = ("runner", "python", "jobs")
 # Chunk classification reads these, never the defaults, so a notebook written
 # against other packages can be run without editing this file. CALL_SOURCES names
 # where each listed call came from, for --explain.
-EXPENSIVE_CALLS = DEFAULT_EXPENSIVE_CALLS
-RELOAD_CALLS = DEFAULT_RELOAD_CALLS
+EXPENSIVE_CALLS: tuple[str, ...] = ()
+RELOAD_CALLS: tuple[str, ...] = ()
 FIGURE_SAVERS = DEFAULT_FIGURE_SAVERS
 TABLE_SAVERS = DEFAULT_TABLE_SAVERS
 PY_FIGURE_SAVERS = DEFAULT_PY_FIGURE_SAVERS
@@ -1362,9 +1363,11 @@ def select_targets(args, chunks: list[Chunk], root: str) -> list[str]:
         return out
 
     if args.changed:
-        # Figure chunks whose newest render predates the qmd's last edit. Coarse by
-        # design: it over-selects rather than under-selects, because a missed stale
-        # figure is a wrong slide and a redundant re-render costs seconds.
+        # Figure and table chunks whose newest render or table save predates the qmd's
+        # last edit. Coarse by design: it over-selects rather than under-selects, because
+        # a missed stale figure is a wrong slide and a redundant re-render costs seconds.
+        # Table chunks were left out, so after an edit to the counts a table kept its old
+        # values while drift reported it current and notecheck checked the note against it.
         qmt = os.path.getmtime(os.path.join(root, "analysis"))
         qmds = glob.glob(os.path.join(root, "analysis", "*.qmd"))
         if qmds:
@@ -1372,9 +1375,10 @@ def select_targets(args, chunks: list[Chunk], root: str) -> list[str]:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(qmt))
         out = []
         for c in chunks:
-            if c.eval_off or not c.is_figure:
+            if c.eval_off or not (c.is_figure or c.is_table):
                 continue
-            ts = chunk_render_times(c, titles, labels)
+            ts = chunk_render_times(c, titles, labels) if c.is_figure else []
+            ts += chunk_render_times(c, titles, labels, kind="table")
             if not ts or min(ts) < stamp:
                 out.append(c.label)
         return out
@@ -2481,7 +2485,8 @@ def main(argv=None) -> int:
                         "titles the MANIFEST has never seen: a figure saver's embed = TRUE "
                         "(Python: embed=True), a table saver's unless embed = FALSE")
     p.add_argument("--changed", action="store_true",
-                   help="figure chunks whose newest render predates the qmd's last edit")
+                   help="figure and table chunks whose newest render or table save "
+                        "predates the qmd's last edit")
     p.add_argument("--allow-expensive", action="store_true",
                    help="permit chunks that recluster or rebuild the object")
     p.add_argument("--dry-run", action="store_true",

@@ -4,7 +4,7 @@ This is the file-based counterpart to R ``f2()`` and Python
 ``figtracer.savefig()``. It is intended for figures produced by a reproducible
 renderer, command-line tool, GUI, or any other source that already exists on
 disk. The source is copied into a dated outputs folder so git can retain the
-exact artifact that a LabNotes embed resolved.
+exact artifact that a note's embed resolved.
 """
 from __future__ import annotations
 

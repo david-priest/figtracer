@@ -882,6 +882,15 @@ def test_a_ratio_or_a_lone_duration_is_still_a_number(tmp_path):
     assert tokens == ["3", "1", "2", "5", "11", "100", "1", "2.5", "10", "24", "10"]
 
 
+
+def test_a_number_with_a_unit_is_checked_unless_its_block_is_off(tmp_path):
+    """"over 6 h" in a caption was reported, and the README now says why: a number with a
+    unit can be a result. A protocol value is kept out with a notecheck: off block."""
+    note = tmp_path / "n.md"
+    note.write_text("Cells grew over 6 h to 5 µm.\n\n<!-- notecheck: off -->\n"
+                    "Incubated over 8 h.\n<!-- notecheck: on -->\n", encoding="utf-8")
+    assert [t for _, t, _, _ in notecheck.note_numbers(str(note))] == ["6", "5"]
+
 def test_a_dilution_is_bench_notation_at_any_length(tmp_path):
     """Under the clock-time rule alone "1:50" was skipped and "1:100" was checked, so whether a
     titre was checked depended on how many digits it had."""
@@ -1015,7 +1024,7 @@ CLAIM = "_What did we learn? Next experiment?_"       # the template's Conclusio
 def test_a_scaffolded_wetlab_note_checks_only_analysis_and_conclusions(tmp_path):
     """The shipped template sets the scope, and its own headings satisfy it."""
     from labkit import config as lkconfig
-    bench = "_Date stained, instrument, run notes, QC._"
+    bench = "The wet-lab record (each day as run, bench counts, departures from the protocol) is in [[EXP1 — run record]]."
 
     def edit(text):
         assert bench in text and CLAIM in text
@@ -1029,6 +1038,21 @@ def test_a_scaffolded_wetlab_note_checks_only_analysis_and_conclusions(tmp_path)
     assert "37" in values
     assert not values & {"55", "300", "250,000", "12", "49"}
     assert not [f for f in findings if f["check"] == "missing-section"]
+
+
+def test_the_scaffolded_run_record_is_not_checked(tmp_path):
+    """The run record holds bench numbers (counts, volumes, clock times), not claims about the
+    analysis; the template switches notecheck off above its first day."""
+    import os
+    note = _scaffolded(tmp_path, lambda text: text)
+    record = os.path.join(os.path.dirname(note), "EXP1 — run record.md")
+    with open(record, encoding="utf-8") as fh:
+        text = fh.read()
+    with open(record, "w", encoding="utf-8") as fh:
+        fh.write(text + "\nThawed 17 vials: 193 x 10^6 live in 4.2 mL, 88.3% viable, from 12:49.\n")
+    findings, suppressed = notecheck.check_note(record, notecheck.Corpus())
+    assert findings == []
+    assert {"17", "4.2", "88.3"} <= {s["value"] for s in suppressed}
 
 
 def test_carry_forward_in_a_scaffolded_note_is_exempt_and_conclusions_is_not(tmp_path):

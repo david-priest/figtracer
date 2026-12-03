@@ -12,7 +12,7 @@ permissions:
 #                      AUTOMATIC_HOSTED_CI to true to run every non-draft revision
 #   workflow_dispatch  the full matrix, Python 3.11 to 3.14, and the smoke test
 # A push to main that touches only Markdown or docs/ runs nothing.
-# The public mirror (dev/publish.sh copies this file) costs nothing to run, and its
+# The public mirror (its build copies this file) costs nothing to run, and its
 # main requires every check, so a public repository runs the full matrix and the
 # smoke test on every push to main and every pull request.
 on:

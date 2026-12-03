@@ -66,3 +66,73 @@ def test_note_dirs_explicit_root_wins_over_embedded():
 def test_note_dirs_missing_or_empty_is_empty_not_an_error():
     assert config.note_dirs({"_vault_root": "/v"}) == []
     assert config.note_dirs({"_vault_root": "/v", "vault_dir": []}) == []
+
+
+# ── a folder-local registry: figtracer-projects.yaml, found by walking up ─────
+
+import os
+
+import pytest
+
+
+@pytest.fixture
+def no_machine_registry(tmp_path, monkeypatch):
+    """No user config, no bundled registry, no env vault root."""
+    monkeypatch.setattr(config, "_USER_CONFIG", str(tmp_path / "absent" / "config.yaml"))
+    monkeypatch.setattr(config, "_BUNDLED_PROJECTS", str(tmp_path / "absent" / "projects.yaml"))
+    monkeypatch.delenv("LABKIT_VAULT_ROOT", raising=False)
+
+
+def _local_registry(folder):
+    reg = folder / config.LOCAL_REGISTRY
+    reg.write_text('vault_root: "Lab notes"\nprojects:\n  P:\n    vault_dir: "."\n'
+                   '    data_root: "Analysis"\n', encoding="utf-8")
+    return reg
+
+
+def test_a_local_registry_is_found_from_a_subfolder(tmp_path, monkeypatch, no_machine_registry):
+    reg = _local_registry(tmp_path)
+    sub = tmp_path / "Analysis" / "deep"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+
+    assert config.find_local_registry() == str(reg)
+    cfg = config.load()
+    assert cfg["_registry_path"] == str(reg)
+    assert cfg["vault_root"] == str(tmp_path / "Lab notes")
+    assert cfg["projects"]["P"]["data_root"] == str(tmp_path / "Analysis")
+
+
+def test_a_local_registry_names_its_own_vault_root(tmp_path, monkeypatch, no_machine_registry):
+    """The folder's registry describes the folder: a machine-wide vault root, from the
+    user config or the environment, does not move its notes elsewhere."""
+    user = tmp_path / "user.yaml"
+    user.write_text(f"vault_root: {tmp_path / 'elsewhere'}\n", encoding="utf-8")
+    monkeypatch.setattr(config, "_USER_CONFIG", str(user))
+    monkeypatch.setenv("LABKIT_VAULT_ROOT", str(tmp_path / "env-vault"))
+    _local_registry(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    assert config.load()["vault_root"] == str(tmp_path / "Lab notes")
+    # Passed by path, it is read the same way.
+    os.chdir(os.path.dirname(str(tmp_path)))
+    assert config.load(str(tmp_path / config.LOCAL_REGISTRY))["vault_root"] == \
+        str(tmp_path / "Lab notes")
+
+
+def test_an_explicit_registry_still_wins(tmp_path, monkeypatch, no_machine_registry):
+    _local_registry(tmp_path)
+    other = tmp_path / "other.yaml"
+    other.write_text(f"vault_root: {tmp_path}\nprojects: {{}}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert config.load(str(other))["_registry_path"] == str(other)
+
+
+def test_no_registry_names_the_commands_that_make_one(tmp_path, monkeypatch,
+                                                      no_machine_registry):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as err:
+        config.load()
+    said = str(err.value)
+    assert "figtracer init" in said and config.LOCAL_REGISTRY in said
+    assert "labkit init" not in said

@@ -131,3 +131,30 @@ def test_spec_unresolved_title_is_error(tmp_path):
 def test_no_manifest_found_is_error(tmp_path):
     res = doctor.diagnose(str(tmp_path))
     assert "no-manifest" in _codes(res, "ERROR")
+
+
+def _report_no_commit(tmp_path, capsys):
+    from types import SimpleNamespace
+    d = str(tmp_path / "outputs")
+    os.makedirs(d)
+    _touch(d, "a.svg")
+    mf = _write_manifest(d, [
+        {"title": "bare", "fig": "a.svg", "saved_at": "2026-07-01", "chunk_label": "c"}])
+    doctor.run(SimpleNamespace(manifest=mf, strict=False, json=False))
+    return capsys.readouterr().out
+
+
+def test_no_commit_outside_a_repository_is_not_called_uncommitted(tmp_path, monkeypatch, capsys):
+    """With no git repository at all the note said "saved from an uncommitted session"."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    out = _report_no_commit(tmp_path, capsys)
+    assert "1 title(s) have no git_commit (saved outside a git repository" in out
+    assert "uncommitted" not in out
+
+
+def test_no_commit_inside_a_repository_says_how_to_pin(tmp_path, monkeypatch, capsys):
+    import subprocess
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    out = _report_no_commit(tmp_path, capsys)
+    assert "before its first commit" in out and "Commit the notebook" in out

@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/GETTING_STARTED.md"><img src="https://img.shields.io/badge/Try_the_demo-five--minute_guide_%E2%86%92-0866ff?style=for-the-badge&amp;labelColor=0866ff" alt="Try the demo: five-minute guide"></a>
+  <a href="docs/GETTING_STARTED.md"><img src="https://img.shields.io/badge/Try_the_demo-getting_started_%E2%86%92-0866ff?style=for-the-badge&amp;labelColor=0866ff" alt="Try the demo: getting started"></a>
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 
 figtracer keeps saved figures and tables connected to the notebooks that made them and to the Markdown notes that show them. It works through a documented manifest contract and labelled notebook chunks, so it does not depend on the analysis or plotting library: notebooks may be written in R or Python, and no lab-specific package is needed. It does three things.
 
-Figures and tables reach the note through a manifest. Each save appends one line recording the title, the notebook and chunk, and the git commit. The note embeds by title, and `figtracer figsync sync` replaces every embedded figure and table with its newest version and writes a provenance index beside the note.
+Figures and tables reach the note through a manifest. Each save appends one line recording the title, the notebook and chunk, and the git commit when the analysis is in a git repository. The note embeds by title, and `figtracer figsync sync` replaces every embedded figure and table with its newest version and writes a provenance index beside the note.
 
 Figures are re-rendered from the notebook. `figtracer figrun` executes a notebook's figure and table chunks headlessly, by label, in R or Python, so a changed colour, threshold or axis label is drawn again without reopening the session. It runs chunk bodies verbatim, so it cannot draw anything the notebook does not define.
 
@@ -35,36 +35,32 @@ It exists because the write-up usually lives in a different document from the an
 
 ![figtracer workflow: R or Python analysis saves figures and tables with a source record; sync updates them in a Markdown or Obsidian lab note. Results remain traceable to the notebook, chunk and git commit. A person defines the analysis, and an agent can render, sync and check it.](docs/figtracer-map.svg)
 
+## Try it
+
 ```bash
 uv tool install "git+https://github.com/david-priest/figtracer.git"
 figtracer demo
 ```
 
-Open `figtracer-demo/Lab note.md`, edit the generated `analysis.py`, and run `figtracer demo`
-again. The figure in the note changes and the existing block is replaced rather than duplicated.
-The demo needs no configuration, vault, project registry, R, external dataset, Chrome or
-Matplotlib.
+`figtracer demo` runs the whole loop on a small Python analysis, in a folder of its own: it scaffolds an experiment, renders a figure and a table with `figrun`, places them in a lab note with `figsync`, edits the analysis and renders again, updates the note in place, and has `notecheck` report the number in the note's prose that the new run no longer produced. It needs Python only: no R, plotting library, Chrome, configuration or data. It ends by saying what to try next.
 
-![Before: a Markdown lab note holds a blue bar chart from the first run of figtracer demo. After three values in analysis.py are edited and the demo is run again, the same note block holds the updated orange chart, replaced in place rather than duplicated](docs/figtracer-before-after.svg)
-
-The [five-minute guide](docs/GETTING_STARTED.md) walks through the same loop, and
-[`examples/minimal`](examples/minimal) holds a frozen copy of its output.
+The [getting-started guide](docs/GETTING_STARTED.md) explains each step and how to set up your own analysis, and
+[`examples/minimal`](examples/minimal) holds a copy of the demo's note and output.
 
 ## How it works
 
-Every figure or table save, from R, Python or a file registered from another renderer, appends one line to `MANIFEST.jsonl` in the analysis's `outputs/` folder: the title, the notebook and chunk that made it, the git commit at that moment, and for a figure its size. The manifest is append-only, so it also holds each artefact's history. The contract is written down in [docs/MANIFEST.md](docs/MANIFEST.md).
+Every figure or table save, from R, Python or a file registered from another renderer, appends one line to `MANIFEST.jsonl` in the analysis's `outputs/` folder: the title, the notebook and chunk that made it, the git commit at that moment (empty outside a git repository), and for a figure its size. The manifest is append-only, so it also holds each artefact's history. The contract is written down in [docs/MANIFEST.md](docs/MANIFEST.md).
 
 A note embeds a figure by title. `figtracer figsync sync` resolves each embedded title to its newest render, rasterises it to a stable filename beside the note, regenerates every placed table from its CSV, and writes a provenance index listing the source and commit of everything in the note. After the analysis is re-run, the same command brings the note up to date without touching its prose, and `figsync drift` reports any embed whose attachment is older than the newest render.
 
 Two commands run the loop in the other direction. `figrun` takes an edit to the notebook back to a render, and `notecheck` takes a number in the note back to the chunk that produced it. Both rely on labelled chunks and on savers that write the manifest line, and figrun also reads a role a chunk declares; [docs/NOTEBOOKS.md](docs/NOTEBOOKS.md) states the notebook contract for R and Python.
 
 
-The figure loop is one function call in an analysis you already have. `figrun` and `notecheck` need an experiment the registry knows about, since they resolve the notebook and the outputs through the experiment's note. Experiment scaffolding, a project dashboard and the end-of-session `sync` are a separate layer on top, described below.
+Saving a figure or table with its record is one function call in an analysis you already have, with any directory layout and no setup. `figsync`, `figrun` and `notecheck` work on an experiment: they find the notebook, its outputs and its note through a project registry. The registry can be one file, `figtracer-projects.yaml`, in the project folder, which every command run in that folder or below it finds; `figtracer demo` writes one, and [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) shows how to set one up for your own analysis. A project dashboard and the end-of-session `sync` are a separate layer on top, described below.
 
 ## The figure loop
 
-This is the part to try first. It works in an existing analysis with any directory layout, in R
-or Python, with notes in any Markdown editor, and needs nothing else from figtracer.
+Notes can be in any Markdown editor, and notebooks in R or Python.
 
 ```r
 # R: the saver that ships with the installed figtracer CLI
@@ -92,11 +88,9 @@ figtracer fig register method_flow.svg --title fixation_method_flow \
   HTML or Obsidian wikilink form.
 - `figtracer figsync sync` — rasterise the newest render of every embedded title to its stable
   attachment, and rewrite the provenance index.
-- `figtracer fig rasterise <figure.pdf> -o <figure.png> --dpi 300` — the PDF-to-PNG step `sync` uses, for a script that makes its own PNGs from PDF renders. Both run poppler's `pdftoppm` with the unembedded Helvetica of a base R `pdf()` file mapped to Arial, because on macOS poppler otherwise draws bold and oblique Helvetica as regular. Where Arial is not installed the PDF is rasterised as `pdftoppm` does by default, and one warning says so.
-- `figtracer fig superscript <figure.vectorcraft> --apply` — set the + and - of marker names (PD1+, CD45RA-) as superscript inside each text object of a VectorCraft document, with VectorCraft's command-line tool; a hyphen sign becomes a minus (U+2212) first, unless `--keep-hyphens`. Without `--apply` it lists the signs it would set. A PDF or SVG is converted to a VectorCraft document first, and the output is kept only if its text objects have the same count and ids as the input's, and the same text apart from those hyphens, so no text box is split. It is also refused when a character is not in the font it is set in, so that VectorCraft would draw it in its fallback font (Source Sans 3) and a `.ai` exported from it would embed that font: when a font lacks more characters than in the input, or lacks any in a font the run set a U+2212 in. The refusal names the characters and the text objects that hold them; `--accept-missing-glyphs` writes the output anyway, with the same report.
 - `figtracer figsync drift` — report embeds that are stale, not yet materialised, or have no
   registered source.
-- `figtracer fig embed <spec.yaml>` — compose panels into a multipanel figure and write it into a
+- `figtracer fig embed <spec.yaml>` — compose panels into a multipanel figure ([spec format](docs/MULTIPANEL.md)) and write it into a
   note; `figtracer fig watch` keeps it live. `figtracer fig doctor` integrity-checks the manifest.
 
 Embeds are standard Markdown or HTML by default, so they render anywhere. `--link-style obsidian`
@@ -104,7 +98,7 @@ writes Obsidian wikilinks instead, which carry the native resize handle. A Pytho
 must have `figtracer` installed in its own environment; command-line tools installed by `uv tool`
 are intentionally isolated.
 
-R figures saved with the bundled `saveFig()`, or with another saver that calls the same exporter (`figtracer fig typography --r-helper` prints its path), follow a shared Arial policy. PDF saves embed real regular, bold, italic and bold-italic Arial faces and keep text editable. Literal name hyphens are repaired at the PDF encoding boundary; genuine numeric negatives retain their minus signs. SVG/PNG saves render with Arial. This needs Ghostscript, fontconfig and all four Arial faces; missing fonts stop the export instead of silently substituting another face. `figrun` also checks PDFs from older writers, normalizes SVG fonts, and refuses an older PNG writer whose font policy cannot be verified after rasterisation. `figtracer fig typography generated.pdf` applies the PDF check to an existing generated file.
+Figure tools for PDF renders (`fig rasterise`) and VectorCraft documents (`fig superscript`), and the Arial policy of the bundled R saver, are in [docs/FIGURE_TOOLS.md](docs/FIGURE_TOOLS.md).
 
 ## Re-rendering from the notebook
 
@@ -115,7 +109,7 @@ Change an axis label, a threshold or a colour, and the figure has to be made aga
 ```bash
 figtracer figrun --exp EXP01 --list          # what the notebook holds, and how each chunk is classified
 figtracer figrun --exp EXP01 example_scatter # re-render named chunks
-figtracer figrun --exp EXP01 --changed       # every figure chunk whose newest render predates the notebook's last edit
+figtracer figrun --exp EXP01 --changed       # every figure and table chunk whose newest save predates the notebook's last edit
 figtracer figrun --exp EXP01 --awaiting      # chunks whose figures or tables are flagged for a note and have no record
 ```
 
@@ -123,29 +117,11 @@ figrun runs a notebook in the experiment's `analysis/` folder whose chunks carry
 
 It executes chunk bodies taken verbatim from the `.qmd`, by label, so it cannot draw anything that is not already in the notebook. The notebook remains the definition of what the figure is, and `figrun` only runs it. Prerequisites are worked out by dataflow analysis of the parse tree, so there is no chunk graph to maintain by hand, and figure calls in prerequisite chunks are muted, so nothing re-renders by accident.
 
-Chunks that rebuild the analysis object itself, such as clustering, embedding, merging and saving the checkpoint, are skipped unless you name them. Re-running those invalidates every figure drawn at a level applied afterwards, and can destroy state that no chunk can reproduce, such as gates drawn by hand in an interactive app. The chunk that reloads the saved object is run even when the notebook marks it `eval: false`, because headlessly it is the only source of the object.
+Chunks that rebuild the analysis object itself, such as clustering, embedding, merging and saving the checkpoint, are skipped unless you name them with `--allow-expensive`, once figrun knows them as processing: a chunk that declares `#| figrun-role: processing`, or one that calls a function on the expensive list in force. No list is in force until you set one; the opt-in `cytof` preset holds one lab's ([docs/FIGRUN.md](docs/FIGRUN.md)). Re-running those invalidates every figure drawn at a level applied afterwards, and can destroy state that no chunk can reproduce, such as gates drawn by hand in an interactive app. The chunk that reloads the saved object is run even when the notebook marks it `eval: false`, because headlessly it is the only source of the object.
 
 Each render is verified before success is reported: the new manifest line must sit under this experiment's `outputs/`, point at this notebook, carry the chunk label, and refer to a file that is not a blank device. The chunk label is stamped into the manifest line, which is what makes `--changed` exact for figures whose titles are built at run time.
 
-`figrun` runs R chunks (`{r}`) and Python chunks (`{python}`), and resolves the notebook through the experiment's note (`--qmd` picks among several). The R side needs `jsonlite`, `codetools`, `here` and `knitr`. Python chunks run in the experiment's own interpreter, the first of `--python PATH`, the experiment's `.venv/bin/python`, `figrun.python` in `config.yaml` and `python3` on `PATH`; figrun's Python engine needs only the standard library, and the notebook imports `figtracer` for `savefig()` and `savetable()`. One call runs one language: a call whose targets are R and Python chunks is refused, naming each language's targets, and so is a `#| figrun-after:` that names a chunk of the other language. `--jobs` splits Python targets across workers as it splits R ones.
-
-A chunk can declare what it is with a chunk option, `#| figrun-role: <role>`, beside `#| label:`. `setup` always runs, as a chunk that attaches packages does; `reload` loads a saved checkpoint and is run even under `eval: false`; `processing` rebuilds or reclusters the object and is skipped unless named with `--allow-expensive`; `figure` and `table` are the chunks you target. A declared role decides the chunk's class, except that a chunk calling a function on the expensive list in force is processing whatever it declares, and the run says so; an unknown role stops the run, naming the chunk and the roles. `--list` marks declared roles with `^`.
-
-A chunk without the option is classified by the calls it makes. Which calls count as "rebuilds the object" or "reloads the checkpoint" come from named presets; the one shipped, `cytof`, holds one lab's CyTOF idioms (CATALYST's `prepData`, `computeSpillmat`, `compCytof`, `cluster` and `runDR`, that lab's wrappers `prepData2`, `compCytof2`, `cluster2` and `runDR2`, `mergeClusters`, `read.flowSet`, `read.FCS` and `qs_save`; `qs_read` for the reload) and is on by default so that no guard weakens while notebooks move to roles. `presets: []` turns it off; `--explain` says which preset classed each chunk, and every run warns, naming the chunk, of a call a known preset guards that no list in force does. A name counts when the chunk calls it, with or without a namespace prefix, so `cluster(` and `CATALYST::cluster(` both do; the same word in a comment, in a string, as a column or argument, or inside a longer name such as `cluster_ids(` does not. `expensive_calls_extra` adds names to the list in force. `expensive_calls` and `reload_calls` replace the presets' lists, and when that leaves a preset's call out `figrun` says so in one line, before `--list` and at the start of a run, naming the calls that are no longer guarded.
-
-Figure and table chunks are recognised by their savers, `f2()` and `saveFig()` for figures and `saveTable()` for tables in R, `savefig()` and `savetable()` (or `figtracer.savefig()`) in Python, and the same names drive title scanning, `--awaiting`, `--changed`, the muting of figures in prerequisites and `figsync drift`'s list of figures awaiting a render. A compatible saver with another name is listed in `figure_savers` or `table_savers`, which replace the defaults: a list names R's savers, and a mapping `{r: [...], python: [...]}` names either language's. A notebook may set these keys and the call-list keys in a `figrun:` block of its own front matter, which wins over `config.yaml` key by key for that notebook, so a notebook written against its own package names its savers and processing calls itself ([docs/NOTEBOOKS.md](docs/NOTEBOOKS.md)). How R is launched is set in `config.yaml` only:
-
-```yaml
-figrun:
-  runner: Rscript                      # default: rlog if it is on PATH, else Rscript
-  presets: []                          # default [cytof]; [] turns the call lists off
-  expensive_calls_extra: [saveRDS]     # added to the list in force
-  expensive_calls: [runPCA, RunUMAP, FindClusters]   # replaces the presets' list
-  reload_calls: [readRDS]              # replaces the presets' list
-  figure_savers: [f2, saveFig, savePanel]   # replaces the default list (R)
-  table_savers: {r: [saveTable], python: [savetable, save_summary]}   # per language
-  python: ~/venvs/lab/bin/python       # Python interpreter after --python and <exp>/.venv
-```
+R chunks need `jsonlite`, `codetools`, `here` and `knitr`; Python chunks need only `figtracer` in the notebook's environment. Interpreters, chunk roles (`#| figrun-role:`), the call-list presets and the `figrun:` configuration are in [docs/FIGRUN.md](docs/FIGRUN.md).
 
 ## Numbers and tables
 
@@ -153,7 +129,7 @@ A figure in a note has a manifest line behind it. A number typed into the prose,
 
 A table is saved like a figure and becomes a first-class artefact. `saveTable(df, "cluster_medians")` in R or `savetable(df, "cluster_medians")` in Python writes `outputs/cluster_medians.csv`, overwritten in place, and a manifest line with `kind: table`. `figtracer figsync place cluster_medians --table --note <note> -y` writes the table into the note between markers, and `figsync sync` regenerates the block whenever the CSV changes, leaving the prose around it alone.
 
-`figtracer notecheck --exp EXP01` then checks every number in the experiment's notes against what the analysis currently produces: the saved tables, each chunk's console output from the newest run that ran it, and the experiment's protocol and run ledgers. A number nothing current produced is reported as unsourced; one that an earlier run produced and the current one does not is reported as stale, with the run that last produced it. Years, clock times (`12:49`), ISO dates, compound durations (`2 h 10 min`), identifiers such as PMIDs and catalogue numbers, a note's dated `# Log` and planning notes are exempt. A dilution written `1:N` (`1:50`, `1:100`, `1:2,000`) is bench notation and is not checked at any length; any other ratio (`3:1`) is read as two numbers unless it parses as a clock time. `figtracer sync` runs the check before it commits and stops on findings.
+`figtracer notecheck --exp EXP01` then checks every number in the experiment's notes against what the analysis currently produces: the saved tables, each chunk's console output from the newest run that ran it, and the experiment's protocol and run ledgers. A number nothing current produced is reported as unsourced; one that an earlier run produced and the current one does not is reported as stale, with the run that last produced it. Years, clock times (`12:49`), ISO dates, compound durations (`2 h 10 min`), identifiers such as PMIDs and catalogue numbers, a note's dated `# Log` and planning notes are exempt. A single number with a unit (`6 h`, `10 min`, `5 µm`) is checked, because it can be a result, such as a median time or a size. A protocol value in a caption or a methods paragraph is kept out of the check by `notecheck_sections:` in the note's frontmatter, which names the headings that make claims, or by a `<!-- notecheck: off -->` ... `<!-- notecheck: on -->` block around it. A dilution written `1:N` (`1:50`, `1:100`, `1:2,000`) is bench notation and is not checked at any length; any other ratio (`3:1`) is read as two numbers unless it parses as a clock time. `figtracer sync` runs the check before it commits and stops on findings.
 
 ```bash
 figtracer notecheck --exp EXP01                 # report, notes and recorded decks or documents alike
@@ -162,20 +138,7 @@ figtracer notecheck --exp EXP01 --json --attribute   # every sourced number with
 figtracer notecheck --project PAPER --also EXP01 --also EXP02   # a manuscript recorded at the project
 ```
 
-A deck or Word document recorded against the experiment ([Decks and Word documents](#decks-and-word-documents)) is read with the notes: every number on every slide or in every paragraph, reported by slide or paragraph, with Word's tracked changes resolved as on accept.
-
-A note declares which of its numbers are claims about the analysis. A wet-lab note is mostly bench record (volumes, spin speeds, event counts read off an instrument's own export), and none of that was meant to come from the analysis.
-
-```yaml
-notecheck_sections: [Analysis, Conclusions]   # check only the numbers under these headings
-notecheck_ignore: [209]                       # single values that are not results
-```
-
-`notecheck_sections:` lists heading prefixes, and only numbers under those headings are checked; without the key the whole note is. A heading is compared without its number and case, so `Analysis` matches `## 3. Analysis`, and a listed heading covers its subsections down to the next heading at its own level or above. A listed prefix that no heading carries is reported as `missing-section`, so a renamed heading cannot turn the scope into a silent pass. The wet-lab template `figtracer new` scaffolds sets the key to `[Analysis, Conclusions]`. The key applies to markdown notes; a `.docx` is always checked whole.
-
-Inside a checked section, a paragraph that quotes an external source (an instrument's statistics, a figure made in another tool) goes between `<!-- notecheck:off -->` and `<!-- notecheck:on -->`. The markers work on their own lines or inside a sentence, and an `off` that is never closed runs to the end of the note. Numbers between them that the outputs do not contain are counted as suppressed in the summary line and listed under `suppressed` in `--json`, as the ones matched by `notecheck_ignore:` are, so the opt-out stays visible. The wet-lab template wraps the body of its Carry-forward subsection this way: it sits under Conclusions, and what is written there is bench values for the next run.
-
-The console corpus reads `session.log`, an append-only log in the format figtracer specifies in [docs/SESSION_LOG.md](docs/SESSION_LOG.md): one block per run, with a marker per chunk. `figrun` writes a block for every run it makes, R or Python. Interactive runs are recorded when the notebook calls a logger that writes the same format; that document lists the writers.
+Section scoping (`notecheck_sections:`), exemptions, decks and Word documents, and the console log notecheck reads are in [docs/NOTECHECK.md](docs/NOTECHECK.md).
 
 ## Decks and Word documents
 
@@ -205,8 +168,10 @@ figtracer export    a clean collaborator-facing PDF of an experiment's notes
 
 Follow the [full experiment-system setup](docs/FULL_SYSTEM.md) when you want that layer, and
 [docs/RUNS.md](docs/RUNS.md) for experiments with more than one acquisition.
-Bench protocols moved to a separate repository, protokit, on 2026-09-02; `figtracer protocol`
-forwards to it for one release.
+Two commands serve particular setups and sit under "optional" in `figtracer -h`:
+`figtracer merge-table` reads a merge table drawn on an Obsidian canvas into a CSV, and
+`figtracer protocol` forwards to protokit, the separate tool bench protocols moved to on
+2026-09-02, and is listed only where protokit is installed.
 `labkit` (scaffolding + Mission Control) and `figtools` (figure assembly) also ship as standalone
 console scripts; `figtracer` is a convenience front door over them. The
 [analysis doctor](docs/ANALYSIS_DOCTOR.md) gives humans, agents, and CI a named, suppressible
@@ -216,11 +181,11 @@ checklist while keeping one detailed internal QMD as the source of truth.
 
 figtracer defines the contracts, and any code that follows them can produce what figtracer reads. A saver with another name is listed in `figure_savers` or `table_savers` (above), writes the line [docs/MANIFEST.md](docs/MANIFEST.md) specifies, and records the notebook, chunk and outputs root as [docs/EXECUTION_CONTEXT.md](docs/EXECUTION_CONTEXT.md) describes; nothing in figtracer changes for it. A logger that writes the format of [docs/SESSION_LOG.md](docs/SESSION_LOG.md) records interactive runs for `slog` and `notecheck`.
 
-seekit, the Wing Lab's R package for single-cell and CyTOF analysis, is one such producer, and figtracer carries three optional pieces for notebooks written with it:
+[seekit](https://github.com/david-priest/seekit), the Wing Lab's R package for single-cell and CyTOF analysis, is one such producer, and figtracer carries three optional pieces for notebooks written with it. It is installed in R with `remotes::install_github("david-priest/seekit@v0.0.0.9000")`, the release it was frozen at. The three pieces:
 
 - seekit's `f2()`, `saveFig()` and `saveTable()` write the same manifest lines, and its figure savers follow the same Arial policy. Under figrun they take the chunk from knitr's current label and the notebook from `get_this_rmd_file()`, both of which figrun sets. A notebook that calls seekit's `start_session_log()` continues figrun's run block through an adapter in figrun's R engine that is active only when the notebook loads seekit.
 - The analysis templates `seekit` (the lab's notebook setup, which loads seekit, CATALYST, SingleCellExperiment and qs2) and `cytof_clustering` (a CyTOF clustering analysis with its run plan) are chosen with `figtracer new --analysis-template <name>`, or for every new experiment with `analysis_template: seekit` in `~/.config/labkit/config.yaml`. Without either, `figtracer new` writes a generic notebook that needs only the installed saver and ggplot2.
-- figrun's call-list preset `cytof`, described under "Re-rendering from the notebook", classes chunks that call that lab's CyTOF processing functions as processing. It is on by default while notebooks move to declared roles, so that no processing guard weakens; `figrun: {presets: []}` turns it off.
+- figrun's call-list preset `cytof`, described in [docs/FIGRUN.md](docs/FIGRUN.md), classes chunks that call that lab's CyTOF processing functions as processing. It is opt-in: `figrun: {presets: [cytof]}` in `config.yaml` or in the notebook's front matter, which the two templates write.
 
 [`examples/cytof`](examples/cytof) runs the loop on two public CyTOF datasets, one analysed in R with `seekit` and one in Python with `scanpy`, and places figures from both in one lab note.
 
@@ -265,7 +230,7 @@ The quick start installs the CLI with `uv tool`. Update it later with:
 uv tool upgrade figtracer
 ```
 
-For `from figtracer import savefig, savetable`, install the package into the environment that runs your Python analysis too; figrun runs Python chunks in that environment. See the [five-minute guide](docs/GETTING_STARTED.md) for a local-clone example.
+For `from figtracer import savefig, savetable`, install the package into the environment that runs your Python analysis too; figrun runs Python chunks in that environment. See the [getting-started guide](docs/GETTING_STARTED.md).
 
 R needs no package from figtracer. A notebook sources the saver from the installed CLI with `source(system2("figtracer", "r-saver", stdout = TRUE))`; `figtracer r-saver` prints the file's path. The saver draws SVG with svglite and PNG with ragg.
 
@@ -287,8 +252,8 @@ figtracer/      umbrella package (CLI, figsync, figrun, notecheck, sync, savefig
 labkit/         experiment scaffolding + Mission Control + ingest (+ templates, config)
 figtools/       figure assembly, embed, and integrity checks
 r/              a copy of the R saver, saveFig() and saveTable() (figtracer r-saver prints the installed one's path)
-examples/       minimal zero-data demo snapshot + public-data CyTOF example
-docs/           five-minute start, optional full setup, and subsystem guides
+examples/       the demo's output + public-data CyTOF example
+docs/           getting started, optional full setup, and subsystem guides
 ```
 
 ## License

@@ -426,7 +426,13 @@ def _exp_paths(args):
 
 
 def _exp_dirs(exp: dict):
-    """`_exp_paths` for an experiment already resolved (figrun has resolved it)."""
+    """`_exp_paths` for an experiment already resolved (figrun has resolved it). Stops when
+    the note's frontmatter names a data_dir, exports_dir or analysis_qmd that does not
+    exist, as after the experiment folder was moved, instead of reporting an empty MANIFEST."""
+    from figtracer.sync import missing_paths, missing_paths_message
+    missing = missing_paths(exp)
+    if missing:
+        raise SystemExit(missing_paths_message("figsync", exp, missing))
     eid = str(exp.get("experiment_id"))
     note = exp["_note"]
     note_dir = os.path.dirname(note)
@@ -811,8 +817,9 @@ def placement_lines(status: dict, eid: str, note: str, rendered: bool = False) -
             out.append(f"    figtracer figsync place {_shell_word(t)}{flag} --exp {exp} --note {dest} -y")
         if len(place) > UNPLACED_SHOWN:
             out.append(f"    … and {len(place) - UNPLACED_SHOWN} more")
-        out.append("  a title not meant for a note: set embed = FALSE in its saver call "
-                   "(f2(), saveFig(), saveTable(); embed=False in savefig(), savetable())")
+        out.append("  a title not meant for a note: set embed = FALSE in the saver call that "
+                   "writes it (R: saveFig(), f2(), saveTable(); Python: embed=False in "
+                   "savefig(), savetable())")
     out.append(f"\n  {'then ' if place else ''}write the attachments and check:")
     out.append(f"    figtracer figsync sync --exp {exp} -y")
     out.append(f"    figtracer figsync drift --exp {exp}      (0 unplaced, 0 STALE)")
@@ -1158,7 +1165,10 @@ def cmd_place(args, eid, qmd, figs, notes) -> int:
     with open(note, "w", encoding="utf-8") as f:
         f.write(new)
     print(f"inserted into {os.path.basename(note)}{where}.")
-    print("  next: `figtracer figsync sync -y` to materialize the PNG.")
+    if getattr(args, "table", False):
+        print("  next: `figtracer figsync sync -y` keeps the block in step with the CSV.")
+    else:
+        print("  next: `figtracer figsync sync -y` to materialize the PNG.")
     return 0
 
 
@@ -1190,7 +1200,7 @@ def _outputs_dir(analysis_dir: str, walk_up: bool = True) -> str:
         "figsync register: couldn't locate this experiment's outputs/.\n"
         "  Looked for an existing outputs/MANIFEST.jsonl, then a project-root marker\n"
         f"  (.git / .here / *.Rproj), walking up from:\n    {analysis_dir}\n"
-        "  Fix: run one f2 render first, or add a .here file at the experiment root.")
+        "  Fix: save one figure first, or add a .here file at the experiment root.")
 
 
 def cmd_register(args, eid, data_dir, figs, walk_up: bool = True) -> int:

@@ -64,8 +64,8 @@ FLOOR_FRACTION = 0.10
 # A worker's recorded peak is scaled by this before it is admitted: a notebook edit
 # or a larger target set can raise it.
 HEADROOM = 1.25
-# Cores left for the rest of the machine. Work already running is NOT subtracted
-# (David, 2026-10-21): more workers than idle cores only slows every process, all of
+# Cores left for the rest of the machine. Work already running is NOT subtracted:
+# more workers than idle cores only slows every process, all of
 # which still finish, where too little memory swaps or kills one. Load is reported.
 CPU_RESERVE = 1
 

@@ -1,0 +1,27 @@
+---
+title: "{{exp_id}} — {{title}}"
+---
+
+Each chunk has a `#| label:`, so `figtracer figrun --exp {{exp_id}} <label>` can run it by name.
+`savefig()` and `savetable()` save into the experiment's `outputs/` and append a record to
+`outputs/MANIFEST.jsonl` naming this notebook and the chunk.
+
+```{python}
+#| label: setup
+#| figrun-role: setup
+from figtracer import savefig, savetable
+```
+
+```{python}
+#| label: first-table
+# rows = [{"sample": "D1", "value": 1.0}, {"sample": "D2", "value": 2.0}]
+# savetable(rows, "first_table")
+```
+
+```{python}
+#| label: first-figure
+# import matplotlib.pyplot as plt
+# fig, ax = plt.subplots()
+# ...
+# savefig(fig, title="first_figure", embed=True)
+```

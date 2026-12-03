@@ -2,7 +2,7 @@
 
 One file per experiment, at `outputs/MANIFEST.jsonl`, one JSON object per line, append-only. Every artefact a notebook saves for a note gets a line here, and every figtracer command that resolves an artefact by title reads this file and nothing else. The file is committed; the renders beside it are not.
 
-figtracer owns this contract, and any saver that follows it is a writer. figtracer's own writers are the bundled R saver (`saveFig()`, `saveTable()` and the alias `f2()` in `figtracer/resources/figtracer.R`, whose installed path `figtracer r-saver` prints; `r/figtracer.R` is a copy), `figtracer.savefig` and `figtracer.savetable` in Python, and `figtracer fig register` for a file made elsewhere. A compatible package's savers write the same lines; seekit's `f2()`, `saveFig()` and `saveTable()` are one example. Three readers consume it: `figsync`, `figrun` and `fig doctor`. `figtracer/manifest.py` is where the readers' shared behaviour lives. How a writer learns the notebook, the chunk and the `outputs/` root it records is specified in [EXECUTION_CONTEXT.md](EXECUTION_CONTEXT.md).
+figtracer owns this contract, and any saver that follows it is a writer. figtracer's own writers are the bundled R saver (`saveFig()`, `saveTable()` and the alias `f2()` in `figtracer/resources/figtracer.R`, whose installed path `figtracer r-saver` prints; `r/figtracer.R` is a copy), `figtracer.savefig` and `figtracer.savetable` in Python, and `figtracer fig register` for a file made elsewhere. A compatible package's savers write the same lines; [seekit](https://github.com/david-priest/seekit)'s `f2()`, `saveFig()` and `saveTable()` are one example. Three readers consume it: `figsync`, `figrun` and `fig doctor`. `figtracer/manifest.py` is where the readers' shared behaviour lives. How a writer learns the notebook, the chunk and the `outputs/` root it records is specified in [EXECUTION_CONTEXT.md](EXECUTION_CONTEXT.md).
 
 ## Fields
 
@@ -17,7 +17,7 @@ figtracer owns this contract, and any saver that follows it is a writer. figtrac
 | `fig_format` | no | `pdf`, `svg`, `png`, `csv` |
 | `saved_at` | yes | when it was written; see the note on spellings |
 | `timestamp` | yes | the `%Y-%m-%d_%H.%M.%S` stamp in the filename |
-| `qmd_path` | under figrun | the notebook that wrote it, absolute; from the saver's argument, `FIGTRACER_NOTEBOOK` or discovery (EXECUTION_CONTEXT.md); `null` from a console or a script |
+| `qmd_path` | under figrun | the notebook that wrote it, absolute; from the saver's argument, `FIGTRACER_NOTEBOOK` or discovery (EXECUTION_CONTEXT.md); from a Python script run as `python script.py`, the script; `null` from a console |
 | `chunk_label` | under figrun | the chunk that wrote it; from the saver's argument, `FIGTRACER_CHUNK` or knitr; `null` from an interactive session |
 | `git_commit`, `git_branch` | no | the notebook repository at the moment of writing |
 | `width_in`, `height_in` | figures | size in inches |

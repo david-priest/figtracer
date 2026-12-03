@@ -51,7 +51,10 @@ so those are in the corpus too. A note whose frontmatter says `role: planning` h
 proposals, not claims, and is exempt unless `--include-planning`. A clock time (`12:49`),
 an ISO date (`2026-10-07`) and a compound duration (`2 h 10 min`) are each one quantity
 written in parts, and none of the parts is a number. A dilution written `1:N` (`1:50`,
-`1:2,000`) is bench notation and is not checked at any length.
+`1:2,000`) is bench notation and is not checked at any length. A single number with a unit
+(`6 h`, `5 µm`) IS checked: it can be a result (a median time, a size), and exempting units
+would let a stale one pass. A protocol value in a caption is kept out by
+`notecheck_sections:` or a `<!-- notecheck: off -->` block, below.
 
 **A note can say which of its sections make claims about the analysis.** A wet-lab note
 is mostly bench record: volumes, g-forces, event counts read off an instrument's own
@@ -899,6 +902,10 @@ def diagnose(exp: str | None = None, also: list[str] | None = None,
         log, note_dir = None, None
     else:
         fm = _experiment(exp, cwd=cwd)
+        from figtracer import sync as ftsync
+        missing = ftsync.missing_paths(fm)
+        if missing:
+            raise ValueError(ftsync.missing_paths_message("notecheck", fm, missing))
         eid = str(fm.get("experiment_id") or exp or "?")
         outputs, log, note_dir = _paths(fm)
 

@@ -68,6 +68,40 @@ def _canonical(notes: list[dict], eid: str) -> dict:
     return same[0]
 
 
+# The frontmatter keys that place an experiment's files. A moved experiment folder leaves
+# them pointing at nothing, and figsync, drift and notecheck then reported an empty
+# MANIFEST, orphaned embeds and every number unsourced, each with exit 0.
+PATH_KEYS = ("data_dir", "exports_dir", "analysis_qmd")
+
+
+def missing_paths(fm: dict) -> list[tuple[str, str]]:
+    """(key, path) for each of PATH_KEYS in an experiment note's frontmatter whose path does
+    not exist. `exports_dir` counts as present while its parent exists, since outputs/ is
+    made by the first save; a placeholder such as "(no qmd yet ...)" is not a path."""
+    out = []
+    for key in PATH_KEYS:
+        value = fm.get(key)
+        if not isinstance(value, str) or not value.strip() or value.lstrip().startswith("("):
+            continue
+        path = os.path.abspath(os.path.expanduser(value.strip()))
+        if not os.path.exists(os.path.dirname(path) if key == "exports_dir" else path):
+            out.append((key, path))
+    return out
+
+
+def missing_paths_message(command: str, fm: dict, missing: list[tuple[str, str]]) -> str:
+    """The error for `missing_paths`: which keys, their paths, the note to edit."""
+    keys = ", ".join(k for k, _ in missing)
+    eid = fm.get("experiment_id") or "?"
+    lines = [f"{command}: experiment {eid}: {keys} in its note's frontmatter "
+             f"{'names a path' if len(missing) == 1 else 'name paths'} that do"
+             f"{'es' if len(missing) == 1 else ''} not exist:"]
+    lines += [f"  {k}: {p}" for k, p in missing]
+    lines += [f"  note: {fm.get('_note', '?')}",
+              "  If the experiment folder moved, set these keys to its new location."]
+    return "\n".join(lines)
+
+
 def resolve(cfg, exp: str | None = None, cwd: str | None = None) -> dict:
     notes = _all_experiment_notes(cfg)
     if not notes:
@@ -288,7 +322,7 @@ def main(argv=None) -> int:
                     help="free-text line appended to the experiment's log")
     ap.add_argument("--no-figures", action="store_true", help="skip figure (re)assembly + embed")
     ap.add_argument("--no-figsync", action="store_true",
-                    help="skip refreshing lab-note figures from the latest f2 render (figsync)")
+                    help="skip refreshing lab-note figures from their latest render (figsync)")
     ap.add_argument("--no-documents", action="store_true",
                     help="skip refreshing recorded decks and Word documents in place")
     ap.add_argument("--committed-only", action="store_true",
@@ -348,7 +382,7 @@ def main(argv=None) -> int:
                 else:
                     print(f"      ! figtools embed failed for {fig} (rc={rc})")
 
-        # 1b — lab-note figures: refresh embeds from the latest f2 render (figsync)
+        # 1b — lab-note figures: refresh embeds from the latest render (figsync)
         if args.no_figsync:
             _do(execute, "figsync: skipped (--no-figsync)")
         else:

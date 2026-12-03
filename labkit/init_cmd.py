@@ -15,7 +15,7 @@ def run(args) -> int:
         print(f"labkit: {cfg_path} already exists (use --force to overwrite).")
         return 1
 
-    vault = args.vault_root or input("Obsidian LabNotes vault root: ").strip()
+    vault = args.vault_root or input("Notes folder (vault_root): ").strip()
     if not vault:
         print("labkit: a vault_root is required.")
         return 1
@@ -43,5 +43,5 @@ def run(args) -> int:
     print(f"  vault_root: {vault}")
     if seeded:
         print(f"Seeded a project registry at {user_projects} — edit it to add your projects,")
-        print("then: labkit new --project <NAME> \"title\"")
+        print("then: figtracer new --project <NAME> --id <NAME>-<short-descriptor> \"title\"")
     return 0

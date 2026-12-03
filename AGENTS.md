@@ -31,9 +31,9 @@ analysis runs; a manifest-tracked figure re-syncs.
 
 ## Common jobs
 
-- **Start an experiment:** `figtracer new "<title>" --project <PROJECT>` — scaffolds the note +
+- **Start an experiment:** `figtracer new "<title>" --project <PROJECT> --id <PROJECT>-<short-descriptor>` — scaffolds the note +
   data/analysis/outputs directories, cross-linked. Don't hand-create these folders.
-- **Start a CyTOF clustering analysis:** add `--id <ID> --analysis-template cytof_clustering` to `figtracer new`. It writes the standard notebook and its run plan (`analysis/<ID>.runplan.json`). Fill in the constants marked `TODO` and keep the chunk labels, which the run plan and `figrun` address; do not write the notebook from scratch.
+- **Start a CyTOF clustering analysis:** add `--analysis-template cytof_clustering` to `figtracer new`. It writes the standard notebook and its run plan (`analysis/<ID>.runplan.json`). Fill in the constants marked `TODO` and keep the chunk labels, which the run plan and `figrun` address; do not write the notebook from scratch.
 - **Save a figure with provenance:** use `saveFig()` / `savefig()` as above — never `ggsave()` /
   `plt.savefig()` directly if the figure belongs in the note.
 - **Re-render a figure after editing its chunk:** `figtracer figrun --exp <ID> <chunk-label>` (or
