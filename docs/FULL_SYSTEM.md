@@ -62,9 +62,9 @@ The command reports the paths it created as JSON:
 {
   "experiment_id": "DEMO-pilot",
   "note": ".../DEMO-pilot/DEMO-pilot.md",
-  "data_dir": "~/data/demo/DEMO-pilot/data",
-  "analysis_qmd": "~/data/demo/DEMO-pilot/analysis/DEMO-pilot.qmd",
-  "exports_dir": "~/data/demo/.../exports",
+  "data_dir": "/home/you/data/demo/DEMO-pilot/data",
+  "analysis_qmd": "/home/you/data/demo/DEMO-pilot/analysis/DEMO-pilot.qmd",
+  "exports_dir": "/home/you/data/demo/DEMO-pilot/outputs",
   "dashboard": ".../DEMO — Mission Control.md"
 }
 ```
@@ -150,12 +150,13 @@ indicates confirmation is required. Run `figtracer <command> -h` for the exact o
 - `figtracer figrun --exp <ID> --changed` — re-render every figure and table chunk whose newest render or table save predates the notebook's last edit, headlessly, from the `.qmd` itself, R or Python; `--list` shows how each chunk is classified.
 - `figtracer notecheck --exp <ID>` — every number in the experiment's notes must exist in its
   current outputs; `--where <value>` names the chunk or table that produced one. `figtracer sync`
-  runs it before committing.
+  runs it before committing; when it reports a number or cannot run, nothing is committed and
+  sync exits 1.
 - `figtracer fig <subcommand>` — inspect, normalize, assemble, check, render, rasterise, verify, embed, or watch figures, and superscript the marker signs in a VectorCraft document.
 - `figtracer data` — scan and register analysis objects.
 - `figtracer doctor` — apply profile-aware checks to analysis documents; see
   [Analysis doctor](ANALYSIS_DOCTOR.md).
-- `figtracer export` — create a collaborator-facing PDF of experiment notes.
+- `figtracer export` — create a collaborator-facing PDF of experiment notes, without the run record and planning notes (`--include-internal` adds them).
 - `figtracer index` — rebuild the project dashboard.
 
 The optional plotting layer is separate from the workflow machinery. The save-side seam works

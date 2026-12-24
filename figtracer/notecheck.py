@@ -75,11 +75,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import glob
 import json
 import os
 import re
 import sys
+from collections import Counter
 
 from labkit import config as lkconfig
 from figtracer import sessionlog
@@ -110,8 +112,10 @@ NUM = re.compile(
     # meant "24,613, only 11" failed to match as one number and fell through to the plain
     # alternative, which read it as 24 and 613 -- two numbers that are not in the note and
     # never in any output, so a correct sentence reported two findings.
-    r"(?<![\w.,])[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\w]|,\d)"   # 1,234  1,234,567.8
-    r"|(?<![\w.])[-+]?\d+(?:\.\d+)?(?![\w]|\.\d)"               # 1234   12.5
+    r"(?<![\w.,])[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][-+]\d+)?(?![\w]|,\d)"   # 1,234  1,234,567.8
+    # The exponent is part of the number: without it 3.2e-16 was read as 16. R and Python always
+    # sign one, and without a sign "2E7" is as likely a clone name (see UNSIGNED).
+    r"|(?<![\w.])[-+]?\d+(?:\.\d+)?(?:[eE][-+]\d+)?(?![\w]|\.\d)"               # 1234   12.5   3.2e-16
 )
 
 
@@ -165,16 +169,34 @@ SECTION_NUMBER = re.compile(r"^\d+(?:\.\d+)*[.)]?\s+")
 BLOCK_OFF = re.compile(r"<!--\s*notecheck:\s*off\s*-->", re.I)
 BLOCK_ON = re.compile(r"<!--\s*notecheck:\s*on\s*-->", re.I)
 
+# "3.2 × 10^-16" and "3.2×10⁻¹⁶" are one number, 3.2e-16. So is "3.2 × 10-16", what a Word
+# superscript leaves in the text; "3 x 10-15 min" is a range, so that form needs a decimal point.
+SUPERSCRIPT = str.maketrans("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹", "+-0123456789")
+POWER = re.compile(r"(\d)[^\S\n]*[×xX*·][^\S\n]*10(?:\^([-+]?\d+)|([-+⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+))")
+POWER_FLAT = re.compile(r"(\.\d+)[^\S\n]*[×xX*·][^\S\n]*10(-\d+)(?![\d.]*\d)")
+# "3e6", as a protocol or run ledger written by hand has it. Read in the outputs only, where a
+# name taken for a number can source a value and never report one.
+UNSIGNED = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?e)(?=\d+(?!\w))")
+
 MAX_SHOWN = 25
 
 
+def powers(text: str) -> str:
+    """`text` with a number written as a power of ten in the form R and Python print."""
+    def joined(m):
+        exponent = (m.group(2) or m.group(3)).translate(SUPERSCRIPT)
+        return f"{m.group(1)}e{exponent if exponent[0] in '+-' else '+' + exponent}"
+
+    return POWER_FLAT.sub(r"\1e\2", POWER.sub(joined, text))
+
+
 def normalise(text: str) -> str:
-    """Make Unicode sign characters parseable, without destroying ranges."""
+    """Make Unicode sign characters and powers of ten parseable, without destroying ranges."""
     text = text.replace(MINUS, "-")
     # A dash is a sign only when it is attached to its digit with no space before it.
     for d in DASHES:
         text = re.sub(r"(?<=[\s(\[])" + d + r"(?=\d)", "-", text)
-    return text
+    return powers(text)
 
 
 # A note's `# Log` is a DATED RECORD of what was true on a date, not a claim about
@@ -396,8 +418,9 @@ class Corpus:
     "0.0005379", has seven places, and a token deeper than the index was looked up unrounded
     in the six-place table, where nothing is ever that precise: every such value in a placed
     table was reported as unsourced (2026-10-20, 27 in one note). Ten places covers four
-    significant figures down to 1e-6; below that R writes e-notation, which is not read as a
-    number at all. A token deeper still is compared at the deepest place indexed.
+    significant figures down to 1e-6. A token deeper still is compared at the deepest place
+    indexed. One written with an exponent ("3.2e-16") is compared at its own significant
+    digits instead, with every value: at ten places it is 0.
     """
 
     def __init__(self) -> None:
@@ -407,6 +430,8 @@ class Corpus:
         # which is a different — and more dangerous — finding than one found nowhere:
         # it looks plausible, and the note reads as if it were checked.
         self.hist: dict[int, dict[float, set[str]]] = {d: {} for d in range(DECIMALS + 1)}
+        self.exact: dict[float, set[str]] = {}          # unrounded, for a token with an exponent
+        self.exact_hist: dict[float, set[str]] = {}
         self.sources: list[str] = []
         self.n = 0
         self.n_hist = 0
@@ -416,14 +441,16 @@ class Corpus:
         self.n_runs = 0
         self.unmarked_runs_used: list[str] = []
         self.removed_chunks: list[str] = []
+        self.gone_notebooks: list[str] = []
 
     def add(self, value: float, source: str) -> None:
         self.n += 1
+        self.exact.setdefault(value, set()).add(source)
         for d in range(DECIMALS + 1):
             self.index[d].setdefault(round(value, d), set()).add(source)
 
     def add_text(self, text: str, source: str) -> None:
-        for m in NUM.finditer(normalise(text)):
+        for m in NUM.finditer(normalise(UNSIGNED.sub(r"\1+", text))):
             try:
                 self.add(to_float(m.group()), source)
             except ValueError:
@@ -431,6 +458,7 @@ class Corpus:
 
     def add_hist(self, value: float, stamp: str) -> None:
         self.n_hist += 1
+        self.exact_hist.setdefault(value, set()).add(stamp)
         for d in range(DECIMALS + 1):
             self.hist[d].setdefault(round(value, d), set()).add(stamp)
 
@@ -441,12 +469,26 @@ class Corpus:
             except ValueError:
                 continue
 
+    @staticmethod
+    def _match_exponent(values: dict[float, set[str]], token: str) -> set[str] | None:
+        """The sources of every value that rounds to `token` at its own significant digits."""
+        mantissa, exponent = token.lower().split("e")
+        half = float(f"0.5e{int(exponent) - len(mantissa.partition('.')[2])}") * (1 + 1e-9)
+        v = to_float(token)
+        # Just below a power of ten the digits stand for a tenth as much: 9.7e5 rounds to 1e6, and 5.2e5 does not.
+        power = re.sub(r"\D", "", mantissa).strip("0") == "1"
+        sign = -1 if v < 0 else 1
+        return set().union(*(s for u, s in values.items()
+                             if -(half / 10 if power else half) <= (u - v) * sign <= half)) or None
+
     def match_hist(self, token: str) -> set[str] | None:
         """Superseded runs that once produced `token`, or None."""
         try:
             v = to_float(token)
         except ValueError:
             return None
+        if "e" in token.lower():
+            return self._match_exponent(self.exact_hist, token)
         d = min(len(token.split(".")[1]) if "." in token else 0, DECIMALS)
         return self.hist[d].get(round(v, d))
 
@@ -456,6 +498,8 @@ class Corpus:
             v = to_float(token)
         except ValueError:
             return None
+        if "e" in token.lower():
+            return self._match_exponent(self.exact, token)
         d = len(token.split(".")[1]) if "." in token else 0
         # Rounded to the place it is looked up at: unrounded, a token deeper than the index
         # can never equal a key in it.
@@ -501,6 +545,12 @@ def build_corpus(outputs_dir: str, session_log: str | None, corpus: Corpus | Non
     its notebook is current per (notebook, chunk), and is checked against that notebook's
     labels; a run that names none is checked against every notebook's, so a chunk of a
     second notebook is not taken for a deleted chunk of the first.
+
+    A notebook that a run names and the folder no longer holds was renamed, archived or
+    deleted, and what it printed is history. The one exception is a chunk that a notebook in
+    the folder also has and has not run, whichever others have run theirs: after a rename
+    alone that chunk's last output is still the old name's. It stays current until that
+    notebook runs it, and the notebook that is gone is listed in `gone_notebooks`.
     """
     c = corpus or Corpus()
     for p in _ledgers(outputs_dir):
@@ -560,14 +610,30 @@ def build_corpus(outputs_dir: str, session_log: str | None, corpus: Corpus | Non
                 del latest[(nb, label)]
         every_label = (set().union(*notebook_labels.values())
                        if notebook_labels else None)
+        here = notebook_labels or {}
+        gone = {r.notebook for r in all_runs if notebook_labels is not None
+                and (r.notebook or "").endswith(".qmd") and r.notebook not in here}
+        # How many notebooks in the folder have a chunk and have not run it: that many of the
+        # newest runs of it by gone notebooks may be theirs, under an old name. A run that names
+        # no notebook, newer than every named one here, is taken for the only one that has it.
+        have = Counter(label for labels in here.values() for label in labels)
+        waiting = Counter(label for nb, labels in here.items() for label in labels if (nb, label) not in latest
+                          and ((None, label) not in latest or have[label] > 1))
+        kept = set()
+        for nb, label in sorted((k for k in latest if k[0] in gone), key=lambda k: -latest[k][0]):
+            if waiting[label]:
+                waiting[label] -= 1
+                kept.add((nb, label))
         current_chunks = 0
         for (nb, label), (_, stamp, lines) in latest.items():
             if nb is None:
                 known = every_label if every_label is not None else qmd_labels
-            elif notebook_labels is not None and nb in notebook_labels:
-                known = notebook_labels[nb]
+            elif nb in here:
+                known = here[nb]
+            elif nb in gone:
+                known = {label} if (nb, label) in kept else set()
             else:
-                # A notebook this folder does not hold: its chunks cannot be judged here.
+                # Not a .qmd, or no notebook is known: its chunks cannot be judged here.
                 known = None
             name = label if nb is None else f"{nb}:{label}"
             if known is not None and label not in known:
@@ -575,12 +641,17 @@ def build_corpus(outputs_dir: str, session_log: str | None, corpus: Corpus | Non
                 c.removed_chunks.append(name)
                 c.add_hist_text("\n".join(lines), stamp)
                 continue
+            if nb in gone and nb not in c.gone_notebooks:
+                c.gone_notebooks.append(nb)
             current_chunks += 1
             c.add_text("\n".join(lines), f"session.log:{name}")
         # Runs without markers (a Positron run-all) cannot be split by chunk. The newest
         # of each notebook counts as current, attributed to the run rather than a chunk;
-        # older ones are history. A run that is the newest overall is always current,
-        # markers or not.
+        # older ones are history, as is one of a notebook that is gone unless a notebook in the
+        # folder has no run yet: as many of the newest are kept.
+        gone_unmarked = list(dict.fromkeys(r.notebook for r in reversed(all_runs)
+                                           if not r.n_chunks and r.notebook in gone))
+        renamed = gone_unmarked[:len(set(here) - {r.notebook for r in all_runs})]
         unmarked: dict[str | None, list[sessionlog.Run]] = {}
         for r in all_runs:
             if not r.n_chunks:
@@ -590,6 +661,13 @@ def build_corpus(outputs_dir: str, session_log: str | None, corpus: Corpus | Non
                 c.n_old_runs += 1
                 c.add_hist_text(r.text, r.stamp)
             r = rs[-1]
+            if nb in gone:
+                if nb not in renamed:
+                    c.n_old_runs += 1
+                    c.add_hist_text(r.text, r.stamp)
+                    continue
+                if nb not in c.gone_notebooks:
+                    c.gone_notebooks.append(nb)
             c.unmarked_runs_used.append(r.stamp)
             where = f"{nb}, " if nb is not None else ""
             c.add_text(r.text, f"session.log:run {r.stamp} ({where}no chunk markers)")
@@ -726,7 +804,7 @@ def check_note(path: str, corpus: Corpus, include_log: bool = False,
     return findings, suppressed
 
 
-def _experiment(exp: str | None, cwd: str | None = None) -> dict:
+def _experiment(exp: str | None, cwd: str | None = None, config: str | None = None) -> dict:
     """Hub-note frontmatter for an experiment.
 
     `sync.resolve` raises SystemExit on both miss paths, which is right for a command
@@ -737,7 +815,7 @@ def _experiment(exp: str | None, cwd: str | None = None) -> dict:
     try:
         # `lkconfig.load()` exits the same way when there is no project registry at all
         # (CI, a fresh install), and a library call must report that, not exit.
-        cfg = lkconfig.load()
+        cfg = lkconfig.load(config) if config else lkconfig.load()
         return ftsync.resolve(cfg, exp=exp, cwd=cwd)
     except SystemExit as e:                       # noqa: PERF203 - one call, one catch
         raise ValueError(str(e) or f"could not resolve experiment {exp!r}") from e
@@ -856,7 +934,7 @@ def _notebook_labels(fm: dict) -> dict[str, set[str]] | None:
             for p in sorted(glob.glob(os.path.join(os.path.dirname(qmd), "*.qmd")))}
 
 
-def _extra_notes(fm: dict, extra: list[str] | None) -> list[str]:
+def _extra_notes(fm: dict, extra: list[str] | None, config: str | None = None) -> list[str]:
     """Notes OUTSIDE the experiment folder that quote this experiment's numbers.
 
     The experiment folder is not where the highest-stakes prose lives. A project-level
@@ -878,7 +956,7 @@ def _extra_notes(fm: dict, extra: list[str] | None) -> list[str]:
         p = os.path.expanduser(raw)
         if not os.path.isabs(p):
             if root is None:
-                root = lkconfig.load().get("vault_root", "")
+                root = (lkconfig.load(config) if config else lkconfig.load()).get("vault_root", "")
             p = os.path.join(os.path.expanduser(root), p)
         (out if os.path.isfile(p) else missing).append(os.path.abspath(p))
     return out, missing
@@ -888,12 +966,14 @@ def diagnose(exp: str | None = None, also: list[str] | None = None,
              cwd: str | None = None, extra_notes: list[str] | None = None,
              include_log: bool = False, include_planning: bool = False,
              attribute: bool = False, project: str | None = None,
-             documents_too: bool = True) -> dict:
+             documents_too: bool = True, config: str | None = None) -> dict:
     """Pure — returns a result dict, prints nothing, never exits.
 
     `project` checks a project instead of an experiment: the decks and Word documents
     recorded against it, with a corpus of its root CSVs and the `--also` experiments.
-    `documents_too` adds the scope's recorded decks and documents to the notes."""
+    `documents_too` adds the scope's recorded decks and documents to the notes.
+    `config` is the registry an experiment is looked up in, when not the default one."""
+    lookup = functools.partial(_experiment, config=config) if config else _experiment
     if project:
         if exp:
             raise ValueError("pass an experiment or a project, not both")
@@ -901,7 +981,7 @@ def diagnose(exp: str | None = None, also: list[str] | None = None,
         eid, outputs = _project(project)
         log, note_dir = None, None
     else:
-        fm = _experiment(exp, cwd=cwd)
+        fm = lookup(exp, cwd=cwd)
         from figtracer import sync as ftsync
         missing = ftsync.missing_paths(fm)
         if missing:
@@ -922,7 +1002,7 @@ def diagnose(exp: str | None = None, also: list[str] | None = None,
         declared = [declared]
     extra = []
     for other in list(also or []) + [str(d) for d in declared]:
-        ofm = _experiment(other)
+        ofm = lookup(other)
         oid = str(ofm.get("experiment_id") or other)
         if oid in extra:
             continue
@@ -933,7 +1013,7 @@ def diagnose(exp: str | None = None, also: list[str] | None = None,
 
     findings, suppressed, documents = [], [], []
     attribution: list[dict] | None = [] if attribute else None
-    outside, missing = _extra_notes(fm, extra_notes)
+    outside, missing = _extra_notes(fm, extra_notes, config)
     for bad in missing:
         findings.append({
             "check": "missing-note", "level": ERROR,
@@ -991,6 +1071,7 @@ def diagnose(exp: str | None = None, also: list[str] | None = None,
             "superseded_runs": corpus.n_old_runs,
             "unmarked_runs_used": corpus.unmarked_runs_used,
             "removed_chunks": sorted(corpus.removed_chunks),
+            "gone_notebooks": sorted(corpus.gone_notebooks),
         },
         "summary": {
             "notes": len(documents) - n_docs,
@@ -1046,9 +1127,13 @@ def _report(result: dict, show_all: bool = False) -> None:
             print(f"    {len(c['unmarked_runs_used'])} run(s) without chunk markers counted whole "
                   f"(a Positron run-all writes none); their numbers are attributed to the run.")
         if c.get("removed_chunks"):
-            print(f"    {len(c['removed_chunks'])} chunk(s) no longer in the notebook; their "
-                  f"outputs are history: {', '.join(c['removed_chunks'][:6])}"
+            print(f"    {len(c['removed_chunks'])} chunk(s) no longer in the notebook, or of a "
+                  f"notebook no longer in the folder; their outputs are history: "
+                  f"{', '.join(c['removed_chunks'][:6])}"
                   + (" …" if len(c["removed_chunks"]) > 6 else ""))
+        if c.get("gone_notebooks"):
+            print(f"    {', '.join(c['gone_notebooks'])}: not in the analysis folder now; chunks that a "
+                  f"notebook there still has count as current until it runs them.")
     else:
         print("  session.log: not found — CSVs and ledgers only")
     if result["also"]:

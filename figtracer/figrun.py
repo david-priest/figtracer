@@ -108,9 +108,15 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import yaml
+
+try:
+    import fcntl
+except ImportError:         # Windows: runs of one experiment do not take turns
+    fcntl = None
 
 from labkit import config as lkconfig
 from figtracer import figrun_parallel
@@ -861,6 +867,16 @@ class Chunk:
             DIR_LISTING.search(self.code) and LISTING_PATTERN.search(self.code))
 
 
+def _option_value(raw: str) -> str:
+    """The value of a `#|` option as written, without the YAML comment that may follow it.
+    A chunk marked `#| eval: false  # run by hand` was read as switched on, and ran."""
+    try:
+        return raw[:max(t.end_mark.index for t in yaml.scan(raw)
+                        if not isinstance(t, (yaml.BlockEndToken, yaml.StreamEndToken)))]
+    except yaml.YAMLError:      # a tab before the `#` is one case
+        return re.split(r"(?:^|\s)#", raw, maxsplit=1)[0].rstrip()
+
+
 def parse_chunks(qmd_path: str) -> list[Chunk]:
     """Extract every R and Python chunk, supporting BOTH header grammars, with its
     language. Chunks of any other language (bash, ojs, mermaid) are not read.
@@ -916,7 +932,7 @@ def parse_chunks(qmd_path: str) -> list[Chunk]:
         for ln in raw:
             mm = re.match(r"^\s*#\|\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$", ln)
             if mm:
-                k, v = mm.group(1), mm.group(2).strip()
+                k, v = mm.group(1), _option_value(mm.group(2).strip())
                 opts[k] = v
                 if k == "label":
                     label = v
@@ -1190,12 +1206,14 @@ def _exp(args):
     return str(exp.get("experiment_id")), qmd, root
 
 
-def _manifest_entries(root: str):
-    """Every parseable entry in this experiment's own MANIFEST, in file order."""
+def _manifest_entries(root: str, offset: int = 0):
+    """Every parseable entry in this experiment's own MANIFEST, in file order, or those
+    it gained after byte `offset`."""
     mp = os.path.join(root, "outputs", "MANIFEST.jsonl")
     if not os.path.exists(mp):
         return
     with open(mp, encoding="utf-8") as fh:
+        fh.seek(offset)
         for ln in fh:
             ln = ln.strip()
             if not ln:
@@ -1231,6 +1249,19 @@ def _manifest_labels(root: str) -> dict:
     an interactive render records null. So absence here does not mean a chunk has
     never run — it means figrun has never run it."""
     return _newest(_manifest_entries(root), "chunk_label")
+
+
+def _newest_drawn_by(root: str, qmd: str) -> set:
+    """The chunks of this notebook whose render or table is still the newest of its title. Not
+    one whose saves have moved to another chunk, or that shares its label with a chunk of
+    another notebook of the experiment."""
+    newest: dict = {}
+    for e in _manifest_entries(root):
+        old = newest.get(e.get("title"))
+        if old is None or _manifest.saved_at_key(e) >= _manifest.saved_at_key(old):
+            newest[e.get("title")] = e
+    book = os.path.basename(qmd)
+    return {e.get("chunk_label") for e in newest.values() if os.path.basename(e.get("qmd_path") or book) == book}
 
 
 def chunk_titles(ch: Chunk, static_only: bool = False, kind: str = "figure") -> set:
@@ -1431,8 +1462,48 @@ def cmd_list(chunks: list[Chunk], root: str, eid: str) -> int:
     return 0
 
 
+def wait_for_turn(lock, eid: str) -> bool:
+    """Take the experiment's turn to run, and say whether another run had it first. Both
+    engines append to session.log as they print, and what one printed after the other had
+    started was read as the other's chunk. The engines get the open `lock` as their stdin,
+    the one file a launcher such as rlog hands on to them, so the turn of a killed figrun
+    lasts until its engines, and any process their chunks left running, have ended."""
+    if lock is None or fcntl is None:
+        return False
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        print(f"figrun: another run of {eid} is under way; this one waits until its R or "
+              f"Python process has ended", flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return True
+
+
 def run(args) -> int:
     eid, qmd, root = _exp(args)
+    if args.list:
+        return _run(args, eid, qmd, root)
+    # What figrun keeps between runs. Outside the Drive tree, like rlog's own state,
+    # because file COUNT is what breaks the Drive sync daemon.
+    scratch = os.environ.get("FIGRUN_SCRATCH") or os.path.join(
+        os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "figtracer")
+    os.makedirs(scratch, exist_ok=True)
+    # Each call hands its engines their plan in a folder of its own, removed when it ends:
+    # with one plan file per experiment, a --dry-run ran the plan of a run started after it.
+    # A dry run writes no log and takes no turn.
+    with tempfile.TemporaryDirectory(prefix="figrun_", ignore_cleanup_errors=True) as own, \
+            open(os.path.join(scratch, f"figrun_{eid}.lock"), "a+") as lock:
+        rc = _run(args, eid, qmd, root, scratch, own, None if args.dry_run else lock)
+        if fcntl:   # or a process that a chunk left running would keep the turn
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        return rc
+
+
+def _run(args, eid: str, qmd: str, root: str, scratch: str = "", own: str = "",
+         lock=None) -> int:
+    """run(), with the state folder `scratch`, this call's own folder `own` and the open
+    file of wait_for_turn(), None for a call that takes no turn."""
     # The user config's `figrun:` block with the notebook's own winning key by key, so
     # the lists in force are this notebook's.
     fc, where = config_for(qmd)
@@ -1482,14 +1553,6 @@ def run(args) -> int:
                     f"derived file (a fit, a table), not the object, is declared by ending "
                     f"its line with `# figrun: derived`." if saves else ""))
 
-    # One plan file per experiment (per worker with --jobs), overwritten each run. The
-    # previous `<eid>_<epoch>.json` in /tmp left a ~250 KB file behind on every run and
-    # nothing ever collected them. Kept outside the Drive tree, like rlog's own
-    # state, because file COUNT is what breaks the Drive sync daemon.
-    scratch = os.environ.get("FIGRUN_SCRATCH") or os.path.join(
-        os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "figtracer")
-    os.makedirs(scratch, exist_ok=True)
-
     after = after_links(chunks, targets)
 
     # The engine of the targets' language: figrun.R for R, figrun_engine.py for Python,
@@ -1507,6 +1570,10 @@ def run(args) -> int:
     records = figrun_parallel.Records(os.path.join(scratch, f"figrun_{eid}_resources.json"))
     groups = [list(targets)]
     jobs = _jobs(args, fc)
+    # Last of the checks that can refuse the call, so a mistyped label is answered at once.
+    # After a wait the notebook is read again: it may have been edited meanwhile.
+    if wait_for_turn(lock, eid):
+        return _run(args, eid, qmd, root, scratch, own, lock)
     if jobs != 1 and len(targets) > 1:
         per_worker = records.estimate(targets)
         if per_worker is None:
@@ -1516,7 +1583,7 @@ def run(args) -> int:
             # Targets that may hand each other files run in one worker, in notebook order.
             chains, order = file_chains(fc, engine, chunks, targets, after,
                                         [l for l in args.labels or [] if l in targets],
-                                        qmd, root, scratch, eid, bool(args.explain),
+                                        qmd, root, own, eid, bool(args.explain),
                                         python=python)
             if len(chains) > 1:
                 cores, load = figrun_parallel.cpu_state()
@@ -1559,22 +1626,19 @@ def run(args) -> int:
         if k == 1 and dropped_unnamed:
             print(f"figrun: ignoring {dropped_unnamed} unlabelled chunk(s) — "
                   f"they cannot be addressed or depended on")
+        # Named for this call too: another one on the experiment may run at the same time.
+        plan["done_path"] = os.path.join(scratch, f"figrun_{eid}_{os.getpid()}_w{k}.done")
         stem = f"figrun_{eid}_w{k}" if many else f"figrun_{eid}"
         run_log = None
         if many:
             # Each worker writes its run block here, not to session.log (figrun.R, 2b;
             # figrun_engine.py, run()); figrun appends the workers' files to session.log
-            # as one run. A file left by an earlier run would be read as this worker's if
-            # the engine never got as far as opening its own.
-            run_log = plan["worker_log"] = os.path.join(scratch, stem + ".log")
-            if os.path.exists(run_log):
-                os.remove(run_log)
-        plan["timings_path"] = os.path.join(scratch, stem + ".seconds.json")
-        plan["lines_path"] = os.path.join(scratch, stem + ".lines.json")
-        if os.path.exists(plan["lines_path"]):
-            os.remove(plan["lines_path"])
+            # as one run.
+            run_log = plan["worker_log"] = os.path.join(own, stem + ".log")
+        plan["timings_path"] = os.path.join(own, stem + ".seconds.json")
+        plan["lines_path"] = os.path.join(own, stem + ".lines.json")
         lines_paths.append(plan["lines_path"])
-        plan_path = os.path.join(scratch, stem + ".json")
+        plan_path = os.path.join(own, stem + ".json")
         with open(plan_path, "w", encoding="utf-8") as fh:
             json.dump(plan, fh, indent=1)
         # One process per worker: a launcher like rlog spawns a fresh Rscript each
@@ -1591,9 +1655,10 @@ def run(args) -> int:
             cmd = runner_command(fc, engine, plan_path, eid, wtitle, why,
                                  dry_run=bool(args.dry_run))
         workers.append(figrun_parallel.Worker(k, group, cmd, records.estimate(group),
-                                              os.path.join(scratch, stem + ".out"),
+                                              os.path.join(own, stem + ".out"),
                                               f"[{k}] " if many else "",
-                                              plan["timings_path"], run_log))
+                                              plan["timings_path"], run_log,
+                                              plan["done_path"]))
 
     # rlog is a Python program: writing to figrun's pipe rather than a terminal, it
     # would hold its output until it exits, and the run would show nothing until then.
@@ -1619,8 +1684,11 @@ def run(args) -> int:
     if many:
         for w in workers:
             print(f"  worker {w.k}: {', '.join(w.targets)}")
-    done = figrun_parallel.run_workers(workers, root, env, slots=len(groups))
+    done = figrun_parallel.run_workers(workers, root, env, slots=len(groups), stdin=lock)
     rcs = {w.k: w.proc.returncode for w in done}
+    # R exits 0 when a chunk calls quit(), and when one fails under options(error = ...).
+    early = [] if args.dry_run else [w.k for w in done if not w.finished() and rcs[w.k] == 0]
+    rcs.update(dict.fromkeys(early, 1))
 
     if not args.dry_run:
         # Records only from runs that finished: a run that died early peaked low.
@@ -1657,7 +1725,11 @@ def run(args) -> int:
     if failed:
         rc = rcs[failed[0]]
         where = f" (worker {', '.join(map(str, failed))})" if many else ""
-        print(f"\nfigrun: {'Python' if python else 'R'} exited {rc}{where} — figures NOT "
+        how = f"exited {rc}"
+        if failed[0] in early:
+            how = ("exited 0 before the end of the run (a chunk ended the process" +
+                   ("" if python else ", or failed under options(error = )") + ")")
+        print(f"\nfigrun: {'Python' if python else 'R'} {how}{where} — figures NOT "
               f"verified", file=sys.stderr)
         return rc
     if args.dry_run:
@@ -1676,7 +1748,25 @@ def run(args) -> int:
         status = finish_typography(root, targets, started)
         if status:
             return status
-    return note_placement(args, eid, root, targets, started)
+    # A figure or table target that saved nothing keeps its older render as the newest one, so
+    # the call fails when there is one, or when it named the chunk. Otherwise the chunk is only
+    # noted: --changed selects one that only defines a saver function on every call.
+    wrote = {e.get("chunk_label") for e in _manifest_entries(root, manifest_size)}
+    rendered = _newest_drawn_by(root, qmd)
+    silent = [c.label for c in chunks if c.label in targets and c.label not in wrote and c.role != "setup"
+              and (c.is_figure or c.is_table or c.label in rendered)]
+    unverified = [l for l in silent if l in rendered or l in (args.labels or [])]
+    others = [l for l in silent if l not in unverified]
+    why = ("saved no figure or table (a condition or an empty loop in the chunk; one that only "
+           "defines a saver function is declared with `#| figrun-role: setup`)")
+    if others:
+        print(f"  note: {', '.join(others)} {why}")
+    status = note_placement(args, eid, root, targets, started)
+    if unverified:
+        sys.stdout.flush()
+        print(f"\nfigrun: NOT verified: {', '.join(unverified)} {why} — exit 1", file=sys.stderr)
+        return 1
+    return status
 
 
 def note_placement(args, eid, root, targets, started) -> int:

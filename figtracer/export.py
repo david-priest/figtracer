@@ -2,8 +2,9 @@
 
 Turns an experiment's working notes (the `<eid>.md` hub + per-lineage notes) into a
 clean PDF to share with colleagues: keeps design / methods / figures + their
-descriptions, but drops the internal `# Log` and YAML frontmatter and flattens
-Obsidian wiki-syntax so it renders correctly outside the vault.
+descriptions, but drops the internal `# Log`, comments and YAML frontmatter and flattens
+Obsidian wiki-syntax so it renders correctly outside the vault. The run record and planning
+notes (`role: run`, `role: planning`) stay out unless `--include-internal` is given.
 
 Reuses the lab's reliable markdown->PDF path: pandoc -> self-contained HTML ->
 Chrome headless print-to-PDF (the direct `--pdf-engine=xelatex` route is broken on
@@ -35,25 +36,101 @@ from figtools.executables import find_chrome
 
 # ── the testable core: vault note markdown -> shareable markdown ─────────────
 _FRONTMATTER = re.compile(r"^---\n.*?\n---\n+", re.DOTALL)
-_LOG_TO_EOF = re.compile(r"\n#+[ \t]+Log\b.*\Z", re.DOTALL)
+_BULLET = r"(?:[-*+]|\d{1,9}[.)])[ \t]+"
+_LEAD = rf"^[ \t>]*(?:{_BULLET})*"             # quote marks and list bullets before a block
+_MARK = re.compile(_LEAD + r"(?P<fence>`{3,}(?=[^`\n]*$)|~{3,})|^ {0,3}#{1,6}[ \t]+(?P<heading>.*)$"
+                   r"|(?P<tick>`+)|(?P<comment><!--|%%)", re.MULTILINE)
+_NEXT_BLOCK = re.compile(rf"\n(?=[ \t>]*(?:$|[#|`~]|{_BULLET}))", re.MULTILINE)
+_LIKE_CODE = re.compile(rf"(?![ \t]*{_BULLET})(?:(?: {{4}}|\t).*\n)*(?: {{4}}|\t).*")      # every line indented
 _IMG_EMBED = re.compile(r"!\[\[([^\]|]+\.\w+)(?:\|[^\]]*)?\]\]")
 _WIKILINK_ALIAS = re.compile(r"\[\[[^\]|]+\|([^\]]+)\]\]")
 _WIKILINK = re.compile(r"\[\[([^\]]+)\]\]")
 _CALLOUT = re.compile(r"^>[ \t]*\[!(\w+)\][ \t]*", re.MULTILINE)
 
 
-def strip_for_collaborator(md: str, *, drop_log: bool = True) -> str:
+# What follows the word Log where it is the logarithm. Any other heading that begins with it is a Log.
+_LOGARITHM = re.compile(r"fold|transform|normali[sz]|odds|ratio|scale|rank|likelihood|phase|expression|counts?$|cpm$|tpm$|"
+                        r"intensit|concentration|reduction|space$|linear$|normal$|values?$|p$")
+# A Log heading at the margin of a code block, where it is more likely that the block above was never closed.
+_LOG_IN_CODE = re.compile(r"^#{1,6}[ \t]+Log\b(?![ \t-]*[A-Za-z0-9_(]).*$", re.MULTILINE)
+
+
+def _is_log(heading: str) -> bool:
+    """Whether a heading begins the note's Log: `7. Log`, `**Log**`, `Log (2026)`, `Log: December` and `Log entries`
+    do, `Log fold change` does not."""
+    text = re.sub(r"<!--.*?-->|%%.*?%%|\([^)]*\)|\^[\w-]+\s*$", " ", heading.casefold())
+    words = [w for w in re.findall(r"[^\W_]+", text) if not w.isdigit()]
+    return words[:1] == ["log"] and not (words[1:] and _LOGARITHM.match(words[1]))
+
+
+def _holds(lead: str, md: str, pos: int) -> int:
+    """Where the quote or list item ends that `lead`, the text before a code fence, puts it in. A fence left open there
+    ends with it."""
+    outside = r"^(?![ \t]*>)" if ">" in lead else r"^(?=\S)" if lead.strip() else None
+    line = md.find("\n", pos) + 1
+    end = re.compile(outside, re.MULTILINE).search(md, line) if outside and line else None
+    return end.start() if end else len(md)
+
+
+def _for_a_reader(md: str, drop_log: bool, log_like: list) -> str:
+    """`md` without its comments (`<!-- -->` and Obsidian's `%% %%`) and, with `drop_log`, only up
+    to its Log heading. Code stays as written. One pass, so whichever opens first holds the other.
+    `log_like` gets each heading that is or begins with the word Log, and whether it cut the note.
+
+    Raises ValueError where it is not certain what is hidden: a comment that never closes, a `%%`
+    inside a line with no second one in its paragraph (it may be `5 %% 2`, or a comment that runs
+    on over a blank line), a comment in a block indented like code, and a Log heading in a code block."""
+    out, pos = [], 0
+    while m := _MARK.search(md, pos):
+        out.append(md[pos:m.start()])
+        pos = m.end()
+        if m["comment"]:
+            line = md.rfind("\n", 0, m.start()) + 1
+            inside = m[0] == "%%" and not re.fullmatch(_LEAD, md[line:m.start()])
+            stop = _NEXT_BLOCK.search(md, pos) if inside else None
+            close = "%%" if m[0] == "%%" else "-->"
+            end = md.find(close, pos, stop.start() if stop else len(md))
+            why = None
+            if _LIKE_CODE.fullmatch(re.split(r"\n[ \t]*\n", md[:m.start()])[-1]):
+                why = "is in a block indented like code; put code in a ``` fence, or the comment at the margin"
+            elif end < 0:
+                why = "never closes" + (" in its paragraph; close it there, or put code in backticks" if inside else "")
+            if why:
+                raise ValueError(f"the {m[0]} in {md[line:].splitlines()[0].strip()!r} {why}")
+            pos = end + len(close)
+            continue
+        elif m["heading"] is not None:
+            cut = _is_log(m["heading"])
+            if drop_log and (cut or re.match(r"log\b", m["heading"], re.IGNORECASE)):
+                log_like.append((m["heading"].strip(), cut))
+            if drop_log and cut:
+                return "".join(out)
+            pos = m.start("heading")
+        else:
+            code = m["fence"] or m["tick"]
+            line = md.find("\n", pos)
+            lead = md[md.rfind("\n", 0, m.start()) + 1:m.start("fence")] if m["fence"] else ""
+            end = re.compile(rf"^[ \t>]*{code}{code[0]}*[ \t]*$", re.MULTILINE).search(md, pos, _holds(lead, md, pos)) if m["fence"] \
+                else re.compile(rf"(?<!`){code}(?!`)").search(md, pos, line if line >= 0 else len(md))
+            if m["fence"] and end and drop_log and (hidden := _LOG_IN_CODE.search(md, pos, end.start())):
+                raise ValueError(f"{hidden[0].strip()!r} is inside a code block. Close the block above it; if it is a comment in the code, reword it")
+            pos = end.end() if end else pos
+        out.append(md[m.start():pos])
+    return "".join(out) + md[pos:]
+
+
+def strip_for_collaborator(md: str, *, drop_log: bool = True, log_like: list | None = None) -> str:
     """Vault note markdown -> markdown safe to render and share.
 
     - drops the YAML frontmatter block
+    - drops comments, ``<!-- -->`` and ``%% %%``, outside code (`_for_a_reader`, also for ``log_like``)
     - drops the `# Log` section (heading to end of file) unless ``drop_log=False``
     - ``![[img.png|w]]`` -> ``![](attachments/img.png)`` (a link pandoc can render)
     - ``[[note|alias]]`` -> ``alias``;  ``[[note]]`` -> ``note``
     - ``> [!note] ...`` -> ``> **Note:** ...``  (Obsidian callout -> plain blockquote)
     """
     md = _FRONTMATTER.sub("", md, count=1)
-    if drop_log:
-        md = _LOG_TO_EOF.sub("", md, count=1)
+    md = _for_a_reader(md, drop_log, [] if log_like is None else log_like)
     md = _IMG_EMBED.sub(r"![](attachments/\1)", md)
     md = _WIKILINK_ALIAS.sub(r"\1", md)
     md = _WIKILINK.sub(r"\1", md)
@@ -62,6 +139,16 @@ def strip_for_collaborator(md: str, *, drop_log: bool = True) -> str:
 
 
 # ── note discovery ───────────────────────────────────────────────────────────
+# Notes for the lab: the bench record beside the hub, and plans.
+INTERNAL_ROLES = {"run", "planning"}
+
+
+def internal_role(path: str) -> str | None:
+    """The note's `role:` when it is one of INTERNAL_ROLES, else None."""
+    words = re.findall(r"\w+", str(lkconfig.read_frontmatter(path).get("role") or "").casefold())
+    return next((w for w in words if w in INTERNAL_ROLES), None)
+
+
 def experiment_notes(hub_fm: dict) -> tuple[str, list[str]]:
     """(experiment_id, ordered note paths) for the experiment a hub note belongs to.
 
@@ -200,9 +287,27 @@ def render_pdf(md_text: str, out_pdf: str, resource_path: str, title: str) -> No
 
 # ── orchestration ────────────────────────────────────────────────────────────
 def build(cfg: dict, *, exp: str | None, cwd: str | None, combined: bool,
-          out_dir: str | None, drop_log: bool, execute: bool) -> dict:
+          out_dir: str | None, drop_log: bool, execute: bool, include_internal: bool = False) -> dict:
     hub = sync.resolve(cfg, exp, cwd)
     eid, notes = experiment_notes(hub)
+    left_out = {} if include_internal else {p: role for p in notes if (role := internal_role(p))}
+    notes = [p for p in notes if p not in left_out]
+    if not notes:
+        raise SystemExit(f"figtracer export: every note of {eid} is a run record or a plan; "
+                         "--include-internal exports them.")
+
+    log_like = []          # shown in the plan: where each note was cut, and a Log under a longer heading
+
+    def shareable(path: str) -> str:
+        found = []
+        with open(path, encoding="utf-8") as fh:
+            try:
+                md = strip_for_collaborator(fh.read(), drop_log=drop_log, log_like=found)
+            except ValueError as err:
+                raise SystemExit(f"figtracer export: {os.path.basename(path)}: {err}") from None
+        log_like.extend((os.path.basename(path), heading, cut) for heading, cut in found)
+        return md
+
     folder = os.path.dirname(hub["_note"])
     if out_dir is None:
         data_dir = hub.get("data_dir")
@@ -211,21 +316,18 @@ def build(cfg: dict, *, exp: str | None, cwd: str | None, combined: bool,
 
     jobs = []  # (out_pdf, [source note paths], markdown)
     if combined:
-        merged = "\n\n".join(
-            strip_for_collaborator(open(p, encoding="utf-8").read(), drop_log=drop_log)
-            for p in notes)
+        merged = "\n\n".join(shareable(p) for p in notes)
         jobs.append((os.path.join(out_dir, f"{eid} (shared).pdf"), notes, merged))
     else:
         for p in notes:
-            md = strip_for_collaborator(open(p, encoding="utf-8").read(), drop_log=drop_log)
-            jobs.append((os.path.join(out_dir, os.path.basename(p)[:-3] + " (shared).pdf"), [p], md))
+            jobs.append((os.path.join(out_dir, os.path.basename(p)[:-3] + " (shared).pdf"), [p], shareable(p)))
 
     if execute:
         title = f"{eid} — {hub.get('title', '')}".strip(" —")
         for out_pdf, _src, md in jobs:
             render_pdf(md, out_pdf, folder, title if combined else os.path.basename(out_pdf)[:-len(" (shared).pdf")])
 
-    return {"eid": eid, "notes": notes, "out_dir": out_dir,
+    return {"eid": eid, "notes": notes, "out_dir": out_dir, "left_out": left_out, "log_like": log_like,
             "jobs": [(o, s) for o, s, _ in jobs], "drop_log": drop_log, "combined": combined}
 
 
@@ -233,24 +335,33 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="figtracer export",
         description="Export an experiment's notes as a clean PDF for collaborators "
-                    "(drops the Log + frontmatter, flattens Obsidian links).")
+                    "(drops the Log, comments + frontmatter, flattens Obsidian links; leaves out "
+                    "the run record and planning notes).")
     ap.add_argument("--exp", help="experiment_id (default: resolve from the current directory)")
     ap.add_argument("--separate", action="store_true",
                     help="one PDF per note (default: a single combined PDF)")
     ap.add_argument("--keep-log", action="store_true", help="keep the # Log section")
+    ap.add_argument("--include-internal", action="store_true",
+                    help="also export notes with role: run or role: planning")
     ap.add_argument("--out", help="output directory (default: <data_dir>/Collaborator exports)")
     ap.add_argument("-y", "--yes", action="store_true", help="execute (default is a dry run)")
     args = ap.parse_args(argv)
 
     cfg = lkconfig.load()
     res = build(cfg, exp=args.exp, cwd=os.getcwd(), combined=not args.separate,
-                out_dir=args.out, drop_log=not args.keep_log, execute=args.yes)
+                out_dir=args.out, drop_log=not args.keep_log, execute=args.yes,
+                include_internal=args.include_internal)
 
     head = "EXECUTE" if args.yes else "DRY RUN — add -y to write the PDF(s)"
     print(f"\n  figtracer export · {head}")
     print(f"  experiment : {res['eid']}  ({len(res['notes'])} notes, "
           f"{'combined' if res['combined'] else 'separate'}, "
           f"{'Log kept' if not res['drop_log'] else 'Log dropped'})")
+    for path, role in res["left_out"].items():
+        print(f"  left out   : {os.path.basename(path)} (role: {role}; --include-internal to export it)")
+    for note, heading, cut in res["log_like"]:
+        print(f"  {'cut' if cut else 'kept':<11}: {heading!r} and what follows, in {note}"
+              + ("" if cut else "; only a heading that is the word Log is cut"))
     print(f"  out dir    : {res['out_dir']}")
     for out_pdf, src in res["jobs"]:
         print(f"    {'✓' if args.yes else '·'} {os.path.basename(out_pdf)}"

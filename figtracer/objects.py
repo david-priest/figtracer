@@ -132,13 +132,18 @@ class ObjectRecord:
 
 # ── lockfile (de)serialisation ─────────────────────────────────────────────────
 def load_lockfile(path: str) -> dict:
-    """Parse a ``figtracer-objects.yml`` (returns an empty skeleton if absent/unparseable)."""
+    """Parse a ``figtracer-objects.yml`` (returns an empty skeleton if absent). One that cannot
+    be read stops the command, so that no scan writes an empty registry over it."""
     import yaml
     try:
         with open(path) as fh:
             data = yaml.safe_load(fh) or {}
-    except (OSError, yaml.YAMLError):
+    except FileNotFoundError:
         data = {}
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise SystemExit(f"figtracer data: cannot read {path}; nothing was written.\n  {exc}") from None
+    if not isinstance(data, dict):
+        raise SystemExit(f"figtracer data: {path} is not a list of `key: value` entries; nothing was written.")
     data.setdefault("version", SCHEMA_VERSION)
     data.setdefault("objects", {})
     data.setdefault("duplicates", [])
@@ -164,7 +169,7 @@ def _newest(a: dict, b: dict) -> dict:
     return a if a.get("saved_at", "") >= b.get("saved_at", "") else b
 
 
-def reconcile(fs_records, jsonl_records, *, base_dir, prev=None, experiment_id=None) -> dict:
+def reconcile(fs_records, jsonl_records, *, base_dir, prev=None, experiment_id=None, keep=()) -> dict:
     """Build the lockfile dict from a filesystem walk + R-appended JSONL records.
 
     * ``fs_records``    : list of {path (abs), size, hash, format}.
@@ -174,11 +179,14 @@ def reconcile(fs_records, jsonl_records, *, base_dir, prev=None, experiment_id=N
                           ``resolution``) are carried forward. Physical copies use
                           path+hash identity so exact duplicates remain independently
                           blessable; a single moved file may fall back to hash identity.
+    * ``keep``          : names in ``prev`` of the objects this scan did not look at. Their
+                          records, and the duplicate groups they are in, stay as they were.
     Records merge by hash; the JSONL side supplies provenance/summary/lineage, the FS
     side supplies the authoritative on-disk path/size/format.
     """
     prev = prev or {}
-    prev_records = list(records_from_lock(prev).values())
+    kept = {name: prev["objects"][name] for name in keep}
+    prev_records = [r for name, r in records_from_lock(prev).items() if name not in kept]
     prev_by_identity = {
         (r.hash, _identity_path(r.path)): r for r in prev_records
     }
@@ -201,7 +209,7 @@ def reconcile(fs_records, jsonl_records, *, base_dir, prev=None, experiment_id=N
         jl[h] = _newest(jl[h], rec) if h in jl else rec
 
     objects: dict[str, ObjectRecord] = {}
-    taken: set[str] = set()
+    taken: set[str] = set(kept)
 
     for fr in sorted(fs_records, key=lambda r: r["path"]):
         h = fr["hash"]
@@ -234,12 +242,21 @@ def reconcile(fs_records, jsonl_records, *, base_dir, prev=None, experiment_id=N
     dups = find_duplicates(list(objects.values()))
     for g in dups:
         g["resolution"] = prev_res.get(tuple(sorted(g["hashes"])), "pending")
+    if kept:
+        paths = {rec["path"] for rec in kept.values()}
+        gone = {(r.path, r.hash) for r in prev_records} - {(r.path, r.hash) for r in objects.values()}
+        old = [_without(g, gone) for g in prev.get("duplicates", []) if paths & set(g["paths"])]
+        old = [g for g in old if len(g["hashes"]) > 1]
+        def files(g):
+            return set(zip(g["paths"], g["hashes"]))
+        dups = old + [g for g in dups if not any(g["kind"] == o["kind"] and files(g) <= files(o) for o in old)]
+        dups.sort(key=lambda g: (g["kind"] != "near", g["names"]))
 
     lock: dict = {"version": SCHEMA_VERSION}
     if experiment_id:
         lock["experiment_id"] = experiment_id
-    lock["objects"] = {name: rec.to_dict() for name, rec in
-                       sorted(objects.items(), key=lambda kv: kv[1].path)}
+    records = {**kept, **{name: rec.to_dict() for name, rec in objects.items()}}
+    lock["objects"] = dict(sorted(records.items(), key=lambda kv: kv[1]["path"]))
     lock["duplicates"] = dups
     return lock
 
@@ -332,6 +349,16 @@ def find_duplicates(records: list[ObjectRecord], near_frac: float = 0.01) -> lis
 
     groups.sort(key=lambda g: (g["kind"] != "near", g["names"]))
     return groups
+
+
+def _without(group: dict, gone: set) -> dict:
+    """``group`` without its members in ``gone``, a set of (path, hash). It is pending again when
+    the object it was resolved to is one of them."""
+    stay = [i for i, m in enumerate(zip(group["paths"], group["hashes"])) if m not in gone]
+    out = {**group, **{k: [group[k][i] for i in stay] for k in ("names", "hashes", "paths", "sizes")}}
+    if group.get("resolution") in set(group["hashes"]) - set(out["hashes"]):
+        out["resolution"] = "pending"
+    return out
 
 
 def _group(kind: str, members: list[ObjectRecord]) -> dict:

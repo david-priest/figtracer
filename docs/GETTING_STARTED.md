@@ -1,6 +1,6 @@
 # Getting started: the figure loop on a small analysis
 
-`figtracer demo` runs the whole loop on a small Python analysis in a folder of its own: it renders a figure and a table, places them in a lab note, changes the analysis, renders again, updates the note in place, and checks the note's numbers. It needs Python only: no R, plotting library, Chrome, configuration or data. It writes into the demo folder, apart from figrun's timing records in `~/.local/state/figtracer/`.
+`figtracer demo` runs the whole loop on a small Python analysis in a folder of its own: it renders a figure and a table, places them in a lab note, changes the analysis, renders again, updates the note in place, and checks the note's numbers. It needs Python only: no R, plotting library, Chrome, configuration or data. It writes into the demo folder, apart from figrun's timing records and the note locks in `~/.local/state/figtracer/`.
 
 ## 1. Install and run
 

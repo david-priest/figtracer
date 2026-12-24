@@ -4,7 +4,7 @@ The lab note is one of three documents that carry a notebook's figures and numbe
 
 | | note (`.md`) | deck (`.pptx`) | Word document (`.docx`) |
 |---|---|---|---|
-| what names a figure | the attachment `<exp>_<title>.png` | the picture's shape name `figtracer:<exp>:<title>`, with the render in its alt text | the drawing's `docPr` name and alt text, the same way |
+| what names a figure | the attachment `<exp>_<title>.png`, with the render in a text chunk of the PNG | the picture's shape name `figtracer:<exp>:<title>`, with the render in its alt text | the drawing's `docPr` name and alt text, the same way |
 | how a figure gets in | `figsync place` | `DeckBuild.add_figure()` in the generator | by hand or pandoc, then `figtracer document tag` once |
 | `figsync drift` | STALE, DANGLING, ORPHAN | STALE FIGURE on slide N, DANGLING, UNTRACKED, EDITED SINCE RECORD, OPEN IN POWERPOINT | the same, by paragraph, OPEN IN WORD |
 | `figsync sync -y` | re-rasterises the attachment | replaces the picture's PNG in place, width kept | replaces the PNG fallback and the SVG payload in place |
@@ -51,7 +51,7 @@ build.record(out)
 - `figure(title)` resolves the title through `figsync.resolve_figures` (one rule for newest: `manifest.saved_at_key`), rasterises with `figtools.rasterise` (PDF; keeps bold Helvetica) or `figtools.render` (SVG), trims the page margin, and caches the PNG as `deck/png/<title>.png` with a sidecar naming the render it holds. The cache is reused only for the same render at the same settings, so a re-render is picked up and a stale PNG cannot survive by being newer. A title from another experiment: `build.add_source("EXP02", root)` then `figure("overview", exp="EXP02")`.
 - `add_figure(slide, title, left, top, width, height)` is `add_picture` contained in the box at the picture's own aspect, centred, then tagged. A builder that places pictures its own way calls `tag_picture(pic, title)` instead.
 - `table(title)` reads `outputs/<title>.csv` and records it with its hash; `tag_table(shape, title)` marks the shape. Numbers on a slide are read from the file the note quotes, never typed.
-- `target(filename)` returns `deck/<filename>`, or the first numbered sibling (`<name> v2.pptx`) when that file is open in PowerPoint or differs from its last record (a hand edit a rebuild would lose). A deck that was never recorded may be written over: that is the state of every deck built before this existed.
+- `target(filename)` returns `deck/<filename>`, or the first numbered sibling (`<name> v2.pptx`) when that file is open in PowerPoint or differs from its last record (a hand edit a rebuild would lose). A sync that refreshes a picture in such a deck records it with `hand_edited: true`, so it still counts as edited; `figtracer deck record` or a build clears that. A deck that was never recorded may be written over: that is the state of every deck built before this existed.
 - `record(path)` after `prs.save`: the core properties (`subject` = experiment, `identifier` = title, `description` = "Built <when> from <exp> at <commit> by <generator>; N figures, M tables"), the SHA-256, the MANIFEST line, and the `.gitignore` rules (`deck/*.pptx`, `deck/png/`) so `figtracer sync`'s commit does not sweep a 40 MB file into the repo.
 
 python-pptx is duck-typed: figtracer never imports it, and reading or rewriting a `.pptx` is `zipfile` and `lxml`.

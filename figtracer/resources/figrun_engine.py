@@ -2679,6 +2679,9 @@ def _execute(plan, chunks, targets, res, say, magics=None) -> int:
                 f"written: {', '.join(dict.fromkeys(savers.suppressed))}\n"
                 "  (run them as targets if you want them refreshed too)")
         say(f"\nfigrun: done — {len(res.labels)} chunks, {len(targets)} targeted")
+        # figrun.py takes a run without this file as one that ended early (figrun.R).
+        if plan.get("done_path"):
+            open(plan["done_path"], "w", encoding="utf-8").close()
         return 0
     finally:
         savers.uninstall()

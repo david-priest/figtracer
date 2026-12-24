@@ -5,7 +5,7 @@ Obsidian note: the embedded preview (wikilink), **provenance** linking each pane
 qmd + chunk + git commit (closes the qmd<->note gap), and skeleton legends to finalise.
 Idempotent: re-running replaces the same figure's section in place (the living-document update),
 keyed by HTML-comment markers — so it never duplicates and never clobbers your hand-edits
-elsewhere in the note.
+elsewhere in the note. Text written inside the section is kept too, in the place of the legend.
 """
 from __future__ import annotations
 
@@ -13,12 +13,14 @@ import json
 import os
 import re
 from datetime import datetime
+from urllib.parse import unquote
 
 import yaml
 
 from . import assemble as _assemble
 from . import links as _links
 from . import render as _render
+from .notefile import edit_note
 
 _TYPE_HINTS = [
     (("umap", "tsne", "embedding", "dimplot", "featureplot", "dr_"), "UMAP / embedding"),
@@ -51,13 +53,16 @@ def _humanize(src: str) -> str:
     return re.sub(r"[_\-]+", " ", s).strip()
 
 
+_SKELETON = "**Figure legend (skeleton — fill n / stats / claims):**"
+_TO_FILL = "— _describe what's shown; n; statistics_."
+
+
 def _legend_stub(report: dict) -> str:
-    lines = ["**Figure legend (skeleton — fill n / stats / claims):**", ""]
+    lines = [_SKELETON, ""]
     for p in report["panels"]:
         lab = p.get("label") or "?"
         title = p.get("src", "")
-        lines.append(f"- **({lab})** {_guess_type(title)} of {_humanize(title)} "
-                     f"— _describe what's shown; n; statistics_.")
+        lines.append(f"- **({lab})** {_guess_type(title)} of {_humanize(title)} {_TO_FILL}")
     return "\n".join(lines)
 
 
@@ -107,23 +112,52 @@ def build_section(report: dict, preview_name: str, figure: str, width: int,
     )
 
 
+# The lines `build_section` writes around the legend, each with the blank lines below it.
+_FRAME = re.compile(
+    r"^(?:<!-- figtools:.* (?:START|END) -->|#{1,6} (?P<heading>Figure: .*)"
+    r"|(?P<picture><img [^>\n]*>|!\[\[[^\]\n]*\]\]|!\[[^\]\n]*\]\([^)\n]*\))|_Assembled .* · spec `.*`_"
+    r"|\*\*Provenance\*\* \(each panel → .*\):|\|[ \t]*Panel[ \t]*\|[ \t]*Source title[ \t]*\|.*(?:\n\|.*)*"
+    r"|\*\*Needs attention:\*\*|[ \t]*- panel .*: enlarge R fonts ×\S+ \(smallest \S+\))"
+    r"[ \t]*(?:\n[ \t]*$)*(?:\n|\Z)", re.MULTILINE)
+_UNFILLED = re.compile(r"^- \*\*\(.*?\)\*\* (?:%s) of (?P<title>.*) %s[ \t]*$" % (
+    "|".join(map(re.escape, [label for _, label in _TYPE_HINTS] + ["plot"])), re.escape(_TO_FILL)), re.MULTILINE)
+
+
+def _legend(section: str, figure: str, picture: str) -> str:
+    """What is left of a section without its frame. A heading or a picture that is not the
+    figure's own was put there by the author and stays."""
+    def drop(m):
+        authors = (m["heading"] and m["heading"].strip() != f"Figure: {figure}"
+                   or m["picture"] and picture not in unquote(m["picture"]))
+        return m[0] if authors else ""
+    return _FRAME.sub(drop, section).strip()
+
+
+def _keep_legend(old: str, new: str, figure: str) -> str:
+    """The `new` section with the legend of the `old` one, which is all that `build_section` did
+    not write around it, wherever it stands. A legend with nothing but skeleton lines is not kept."""
+    picture = re.search(r'[^/\[("|\n]+\.png', unquote(new))[0]
+    was, now = _legend(old, figure, picture), _legend(new, figure, picture)
+    titles = [_humanize(s) for s in re.findall(r"^\|[^|\n]*\|[ \t]*`([^`\n]*)`", f"{old}\n{new}", re.MULTILINE)]
+    written = _UNFILLED.sub(lambda m: "" if m["title"] in titles else m[0], was).replace(_SKELETON, "")
+    return new.replace(now, was, 1) if written.strip() else new
+
+
 def upsert_section(note_path: str, figure: str, section_md: str) -> str:
     start = f"<!-- figtools:{figure} START -->"
     end = f"<!-- figtools:{figure} END -->"
-    existing = ""
-    if os.path.exists(note_path):
-        with open(note_path) as fh:
-            existing = fh.read()
     pat = re.compile(re.escape(start) + r".*?" + re.escape(end), re.DOTALL)
-    if pat.search(existing):
-        new = pat.sub(lambda _: section_md, existing)   # replace in place (living update)
-        action = "updated"
-    else:
-        sep = "" if existing.endswith("\n\n") or not existing else "\n\n"
-        new = existing + sep + section_md + "\n"          # append (don't touch prior content)
+    action = ""
+
+    def upsert(existing: str) -> str:
+        nonlocal action
+        if pat.search(existing):
+            action = "updated"
+            return pat.sub(lambda m: _keep_legend(m[0], section_md, figure), existing)   # replace in place (living update)
         action = "appended"
-    with open(note_path, "w") as fh:
-        fh.write(new)
+        sep = "" if existing.endswith("\n\n") or not existing else "\n\n"
+        return existing + sep + section_md + "\n"          # append (don't touch prior content)
+    edit_note(note_path, upsert, create=True)
     return action
 
 

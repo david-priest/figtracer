@@ -11,6 +11,8 @@ from __future__ import annotations
 import csv
 import json
 import os
+import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
@@ -21,11 +23,12 @@ from figtracer.figsync import PLACEMENT_EXIT
 
 
 @pytest.fixture(autouse=True)
-def cytof_preset_on(monkeypatch):
+def cytof_preset_on(monkeypatch, tmp_path):
     """The tests here describe the `cytof` preset's call lists, which are opt-in since
     2026-11-05, so they run as a machine with `figrun: {presets: [cytof]}` does. The
     shipped default is tested in test_figrun_preset_default.py."""
     monkeypatch.setattr(figrun, "DEFAULT_PRESETS", ("cytof",))
+    monkeypatch.setenv("FIGRUN_SCRATCH", str(tmp_path / "scratch"))
     figrun.apply_config({})
     yield
     monkeypatch.undo()
@@ -179,6 +182,57 @@ def test_parse_chunks_reads_both_header_grammars(tmp_path):
     # magic comments are options, not code
     assert "#| label" not in by["heatmap-type"].body
     assert by["design-constants"].line == 5
+
+
+@pytest.mark.parametrize("written, read", [
+    ("false   # rebuilds the object; run by hand", "false"),
+    ("false\t# run by hand", "false"),
+    ("fig-one # the first", "fig-one"),
+    ("[fig-one, fig-two] # both", "[fig-one, fig-two]"),
+    ('"batch # 1"  # a # in quotes is text', '"batch # 1"'),
+    ("batch#1", "batch#1"),
+    ("# only a comment", ""),
+])
+def test_an_option_is_read_without_the_yaml_comment_after_it(tmp_path, written, read):
+    _, qmd = _write_qmd(tmp_path, f"```{{r}}\n#| label: a\n#| example: {written}\n1\n```\n")
+    (chunk,) = figrun.parse_chunks(qmd)
+    assert chunk.opts["example"] == read
+
+
+def test_a_switched_off_chunk_with_a_comment_never_enters_the_plan(tmp_path):
+    """`#| eval: false  # run by hand` compared unequal to "false": the chunk ran as the
+    newest writer of N, and the figure was drawn from the value it rebuilt."""
+    root, qmd = _write_qmd(tmp_path, """```{r}
+#| label: setup
+N <- 1
+```
+
+```{r}
+#| label: rebuild
+#| eval: false   # rebuilds N; run by hand
+N <- 99
+```
+
+```{r}
+#| label: fit # keeps the fit
+#| figrun-role: processing # slow
+fit <- N
+```
+
+```{r}
+#| label: fig-n
+#| figrun-after: fit # reads its file
+f2(plot_n(N), title = "example_n")
+```
+""")
+    chunks = figrun.parse_chunks(qmd)
+    plan, _ = figrun.build_plan(chunks, ["fig-n"], [], qmd, root)
+    assert "rebuild" not in [c["label"] for c in plan["chunks"]]
+    with pytest.raises(SystemExit, match="rebuild is marked `eval: false`"):
+        figrun.select_targets(_args(labels=["rebuild"]), chunks, root)
+    by = {c.label: c for c in chunks}
+    assert list(by) == ["setup", "rebuild", "fit", "fig-n"]
+    assert by["fit"].role == "processing" and figrun.after_labels(by["fig-n"]) == ["fit"]
 
 
 def test_duplicate_labels_are_fatal(tmp_path):
@@ -1544,7 +1598,7 @@ def test_list_names_the_defaults_a_configured_list_no_longer_guards(
         assert f"are not guarded: {', '.join(dropped)} (" in notice
 
 
-def _workers_exit_0(workers, cwd, env, slots):
+def _workers_exit_0(workers, cwd, env, slots, stdin=None):
     """run_workers() with no R: every worker exits 0."""
     for w in workers:
         w.proc = SimpleNamespace(returncode=0)
@@ -2373,6 +2427,100 @@ PY_JOBS = [
 ]
 
 
+PY_SILENT = [
+    _py("setup", PY_SETUP),
+    _py("fig-first", 'savefig(Canvas([1, 2]), title="example_first", embed=False)'),
+    _py("fig-files", 'for f in sorted(Path("data").glob("batch_*.csv")):\n'
+                     '    savefig(Canvas([3, 4]), f"example_{f.stem}", embed=False)'),
+    _py("fig-ends", 'savefig(Canvas([5, 6]), title="example_ends", embed=False)\nos._exit(0)'),
+    _py("fig-last", 'savefig(Canvas([7, 8]), title="example_last", embed=False)'),
+    _py("save-panel", 'def save_panel(values, title):\n'
+                      '    savefig(Canvas(values), title=title, embed=False)'),
+    _py("panel-files", 'if list(Path("data").glob("batch_*.csv")):\n'
+                       '    save_panel([9, 10], "example_panel")'),
+]
+
+
+def test_a_target_that_saved_nothing_is_named_and_fails_the_run(tmp_path, monkeypatch, capsys,
+                                                                restore_config):
+    """fig-files loops over files that are not there. The run was verified on the other
+    target's render, and nothing named fig-files, whose title is built at runtime."""
+    root, _, _ = _py_experiment(tmp_path, monkeypatch, chunks=PY_SILENT, name="PYS")
+    labels = ["fig-first", "fig-files", "fig-last"]
+    assert figrun.main(["--exp", "PYS", *labels]) == 1
+    cap = capsys.readouterr()
+    assert "figrun: verified 2 figure(s) into PYS/outputs" in cap.out
+    assert cap.err.rstrip().splitlines()[-1].startswith(
+        "figrun: NOT verified: fig-files saved no figure or table"), cap.err
+    # Its own render, from this call: with the files there, the same call is verified,
+    # and without them again the render of the call before does not count.
+    (root / "data" / "batch_B1.csv").write_text("", encoding="utf-8")
+    assert figrun.main(["--exp", "PYS", *labels]) == 0
+    (root / "data" / "batch_B1.csv").unlink()
+    assert figrun.main(["--exp", "PYS", *labels]) == 1
+    assert not list((tmp_path / "scratch").glob("*.done"))
+
+
+def test_a_chunk_nobody_named_fails_the_run_only_when_it_has_rendered_before(
+        tmp_path, monkeypatch, capsys, restore_config):
+    """--changed selects a chunk that only defines a saver function on every call, and one
+    whose condition does not hold yet: neither has an older render that passes for this one.
+    panel-files saves through save_panel(), so only its record says that it draws."""
+    chunks = [c for c in PY_SILENT if "fig-ends" not in c]
+    root, qmd, _ = _py_experiment(tmp_path, monkeypatch, chunks=chunks, name="PYS")
+    assert figrun.main(["--exp", "PYS", "--changed"]) == 0
+    cap = capsys.readouterr()
+    assert "  note: fig-files, save-panel saved no figure or table" in cap.out, cap.out
+    assert "#| figrun-role: setup" in cap.out and "NOT verified" not in cap.err
+    (root / "data" / "batch_B1.csv").write_text("", encoding="utf-8")
+    assert figrun.main(["--exp", "PYS", "fig-files", "panel-files"]) == 0
+    (root / "data" / "batch_B1.csv").unlink()
+    os.utime(qmd, (time.time() + 5,) * 2)
+    capsys.readouterr()
+    assert figrun.main(["--exp", "PYS", "--changed"]) == 1
+    cap = capsys.readouterr()
+    assert "  note: save-panel saved no" in cap.out and "NOT verified: fig-files saved no" in cap.err
+    assert figrun.main(["--exp", "PYS", "fig-first", "panel-files"]) == 1
+    assert "NOT verified: panel-files saved no" in capsys.readouterr().err
+
+
+def test_a_chunk_whose_save_has_moved_does_not_fail_the_run(tmp_path, monkeypatch, capsys, restore_config):
+    """abundance drew example_ab once; fig-abundance draws it now. The label alone had an older render, and the
+    call failed on every run although the render of this one is the newest."""
+    save = 'savefig(Canvas([1, 2]), title="example_ab", embed=False)'
+    root, qmd, _ = _py_experiment(tmp_path, monkeypatch, chunks=[_py("setup", PY_SETUP), _py("abundance", save)], name="PYS")
+    assert figrun.main(["--exp", "PYS", "abundance"]) == 0
+    text = qmd.read_text(encoding="utf-8")
+    moved = text.replace(save, "counts = [1, 2]")
+    qmd.write_text(f"{moved}\n{_py('fig-abundance', save)}", encoding="utf-8")
+    capsys.readouterr()
+    assert figrun.main(["--exp", "PYS", "abundance", "fig-abundance"]) == 0, capsys.readouterr().err
+    # A chunk of the same label in another notebook of the experiment has renders of its own.
+    with open(root / "outputs" / "MANIFEST.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({**_records(root)[0], "chunk_label": "save-panel", "title": "example_other",
+                             "qmd_path": "/elsewhere/other.qmd"}) + "\n")
+    panel = _py("save-panel", "def save_panel(v, t):\n    savefig(Canvas(v), title=t, embed=False)")
+    qmd.write_text(f"{moved}\n{_py('fig-abundance', save)}\n{panel}", encoding="utf-8")
+    os.utime(qmd, (time.time() + 5,) * 2)
+    capsys.readouterr()
+    assert figrun.main(["--exp", "PYS", "--changed"]) == 0, capsys.readouterr().err
+    assert "note: save-panel saved no" in capsys.readouterr().out
+    # Named, it is not verified, unless it says that it only defines the function.
+    assert figrun.main(["--exp", "PYS", "fig-abundance", "save-panel"]) == 1
+    qmd.write_text(qmd.read_text(encoding="utf-8").replace(
+        "#| label: save-panel", "#| label: save-panel\n#| figrun-role: setup"), encoding="utf-8")
+    assert figrun.main(["--exp", "PYS", "fig-abundance", "save-panel"]) == 0, capsys.readouterr().err
+
+
+def test_a_run_a_chunk_ended_is_never_verified(tmp_path, monkeypatch, capsys, restore_config):
+    root, _, _ = _py_experiment(tmp_path, monkeypatch, chunks=PY_SILENT, name="PYS")
+    assert figrun.main(["--exp", "PYS", "fig-first", "fig-ends", "fig-last"]) == 1
+    cap = capsys.readouterr()
+    assert "Python exited 0 before the end of the run" in cap.err and "NOT verified" in cap.err
+    assert "verified" not in cap.out
+    assert {r["title"] for r in _records(root)} == {"example_first", "example_ends"}
+
+
 def _jobs_records(tmp_path, eid, labels, seconds=None):
     """A record from an earlier run, without which a --jobs run is made in one process,
     and a machine with the memory and cores for two workers."""
@@ -2465,6 +2613,110 @@ def test_a_python_jobs_run_is_one_run_with_every_record(tmp_path, monkeypatch, c
     # The run's own records, for the next grouping.
     seconds = json.loads(records.read_text())["seconds"]
     assert set(labels) <= set(seconds) and seconds["fig-summary"] != 60
+
+
+# ── two calls on one experiment at once ───────────────────────────────────────
+
+def test_a_dry_run_never_runs_the_plan_of_a_run_started_after_it(tmp_path, monkeypatch, capsys,
+                                                                 restore_config):
+    """The calls shared one plan file, which an engine reads only once it is up, so a
+    --dry-run overtaken by a real run ran that run's targets."""
+    from figtracer import figrun_parallel
+    root, _, _ = _py_experiment(tmp_path, monkeypatch)
+    run_workers, calls = figrun_parallel.run_workers, []
+
+    def overtaken(workers, *a, **kw):
+        calls.append(workers)
+        if len(calls) == 1:         # the dry run's plan is written, its engine not started
+            assert figrun.main(["--exp", "PYX", "fig-per-donor"]) == PLACEMENT_EXIT
+            assert len(_records(root)) == 3
+            capsys.readouterr()
+        return run_workers(workers, *a, **kw)
+    monkeypatch.setattr(figrun_parallel, "run_workers", overtaken)
+    assert figrun.main(["--exp", "PYX", "table-values", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert _planned(out) == ["setup", "constants", "reload-values", "* table-values"], out
+    assert len(_records(root)) == 3
+    assert not any(os.path.exists(w.cmd[-1]) for ws in calls for w in ws)    # the plans are gone
+
+
+PY_TURNS = [
+    _py("setup", PY_SETUP),
+    _py("fig-slow", 'Path("started").touch()\nwhile not Path("go").exists():\n    time.sleep(0.05)\n'
+                    'print("fig-slow: 7 donors")\ntime.sleep(1.5)\nPath("ended").touch()\n'
+                    'savefig(Canvas([1, 2]), title="example_slow", embed=False)'),
+    _py("fig-quick", 'assert Path("ended").exists(), "fig-slow is still running"\n'
+                     'savefig(Canvas([3, 4]), title="example_quick", embed=False)'),
+]
+
+# A launcher as rlog is one: the engine's output passes through it, the engine gets none of
+# its open files but the standard ones, and it stops at the first line it cannot pass on.
+LAUNCHER = """#!{python}
+import subprocess, sys
+engine = subprocess.Popen(sys.argv[sys.argv.index("--") + 1:], stdout=subprocess.PIPE, text=True)
+for line in engine.stdout:
+    print(line, end="", flush=True)
+sys.exit(engine.wait())
+"""
+
+
+@pytest.fixture
+def slow_run(tmp_path, monkeypatch):
+    """(experiment root, start(label), its first run), that run inside fig-slow until the
+    file `go` appears in the root."""
+    launcher = tmp_path / "bin" / "rlog"
+    launcher.parent.mkdir()
+    launcher.write_text(LAUNCHER.format(python=sys.executable), encoding="utf-8")
+    launcher.chmod(0o755)
+    root, _, config = _py_experiment(tmp_path, monkeypatch, chunks=PY_TURNS, name="PYT",
+                                     fc={"python": sys.executable, "runner": "rlog"})
+    env = dict(os.environ, LABKIT_CONFIG=str(config), TMPDIR=str(tmp_path),
+               PATH=f"{launcher.parent}{os.pathsep}{os.environ['PATH']}")
+
+    def start(label):
+        return subprocess.Popen([sys.executable, "-m", "figtracer", "figrun", "--exp", "PYT", label],
+                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    first = start("fig-slow")
+    until = time.time() + 60
+    while not (root / "started").exists():
+        assert first.poll() is None and time.time() < until, first.stdout.read()
+        time.sleep(0.05)
+    yield root, start, first
+    (root / "go").touch()
+    first.communicate(timeout=60)
+
+
+@pytest.mark.parametrize("killed", [False, True], ids=["running", "killed"])
+def test_a_second_run_waits_so_each_chunk_keeps_its_own_output(slow_run, killed):
+    """Both engines append to session.log as they print: what the first printed after the
+    second had started was read back as the second's chunk. The engine of a figrun that was
+    killed prints on, so the second waits for that one too, and then runs."""
+    from figtracer import sessionlog
+    root, start, first = slow_run
+    if killed:
+        first.kill()
+        first.wait()
+    second = start("fig-quick")
+    said = []
+    for line in second.stdout:      # until it says that it waits, or ends without waiting
+        said.append(line)
+        if "another run of PYT is under way; this one waits" in line:
+            break
+    (root / "go").touch()
+    assert killed or first.wait(timeout=60) == 0, first.stdout.read()
+    said.append(second.communicate(timeout=60)[0])
+    slow, quick = sessionlog.runs(str(root / "session.log"))
+    assert slow.chunk_labels == ["setup", "fig-slow"] and quick.chunk_labels == ["setup", "fig-quick"]
+    assert "fig-slow: 7 donors" in "\n".join(sessionlog.chunk(slow, "fig-slow"))
+    assert "fig-slow: 7 donors" not in quick.text
+    assert second.returncode == 0, "".join(said)
+
+
+def test_a_call_that_is_refused_does_not_wait_for_the_run_under_way(slow_run):
+    _, start, first = slow_run
+    out, _ = start("fig-quik").communicate(timeout=60)
+    assert "no chunk labelled: fig-quik" in out and "under way" not in out
+    assert first.poll() is None
 
 
 @pytest.mark.parametrize("front, want", [

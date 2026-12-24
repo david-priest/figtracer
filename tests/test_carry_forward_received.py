@@ -61,6 +61,16 @@ def test_the_newest_earlier_experiment_of_the_project_is_received(tmp_path):
     assert block.index("<!-- notecheck:off -->") < block.index("**Method**") < block.index("<!-- notecheck:on -->")
 
 
+def test_without_a_lock_the_rest_of_the_experiment_is_made(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    _new(tmp_path, "DEMO-a", "2026-09-01", flags=FLAGS)
+    (tmp_path / "not a folder").write_text("", encoding="utf-8")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "not a folder"))
+    res = _new(tmp_path, "DEMO-b", "2026-09-07")
+    assert "carry_forward_received" not in res and os.path.isfile(res["analysis_qmd"])
+    assert "the carry-forward was not received: " in capsys.readouterr().err
+
+
 def test_its_numbers_are_not_checked(tmp_path):
     _new(tmp_path, "DEMO-a", "2026-09-01", flags=FLAGS)
     res = _new(tmp_path, "DEMO-b", "2026-09-07")

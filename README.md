@@ -88,8 +88,8 @@ figtracer fig register method_flow.svg --title fixation_method_flow \
   HTML or Obsidian wikilink form.
 - `figtracer figsync sync` — rasterise the newest render of every embedded title to its stable
   attachment, and rewrite the provenance index.
-- `figtracer figsync drift` — report embeds that are stale, not yet materialised, or have no
-  registered source.
+- `figtracer figsync drift` — report embeds that are stale, not yet materialised, have no
+  registered source, or were saved by a chunk or under a title that is no longer in the notebook.
 - `figtracer fig embed <spec.yaml>` — compose panels into a multipanel figure ([spec format](docs/MULTIPANEL.md)) and write it into a
   note; `figtracer fig watch` keeps it live. `figtracer fig doctor` integrity-checks the manifest.
 

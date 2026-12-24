@@ -20,6 +20,8 @@ from __future__ import annotations
 import os
 import re
 
+from figtools.notefile import edit_note
+
 from . import runs
 
 HEADING = "### Carry-forward to the next run"
@@ -119,7 +121,9 @@ def add(note_path: str, cfg: dict, project: str, exp_id: str, date: str,
     block = received(pred["_note"], own, date)
     if block is None:
         return None
-    at = re.search(r"^" + re.escape(HEADING) + r"[ \t]*$", text, re.M).start()
-    with open(note_path, "w", encoding="utf-8") as fh:
-        fh.write(text[:at] + block + text[at:])
+
+    def insert(text: str) -> str:
+        at = re.search(r"^" + re.escape(HEADING) + r"[ \t]*$", text, re.M).start()
+        return text[:at] + block + text[at:]
+    edit_note(note_path, insert)
     return pred["_note"]

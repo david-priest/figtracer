@@ -8,6 +8,8 @@ import re
 import sys
 from datetime import datetime
 
+import yaml
+
 from . import config
 
 
@@ -15,12 +17,13 @@ def glob_qmds(folder: str) -> list[str]:
     return glob.glob(os.path.join(folder, "**", "*.qmd"), recursive=True)
 
 
-def _check_id(exp_id: str, vault_exp_dir: str) -> str:
+def _check_id(exp_id: str, *note_dirs: str) -> str:
     """Validate a hand-supplied experiment id.
 
     The id becomes a folder name in two roots and a filename stem, so it has to be safe as a
     path component and unique. Rejecting here gives a clear error instead of a half-scaffolded
-    tree spread across the vault and the data root.
+    tree spread across the vault and the data root. Case does not make an id different: on a
+    case-insensitive volume `demo-x` is the folder, and the note, of `DEMO-x`.
     """
     exp_id = exp_id.strip()
     if not exp_id:
@@ -29,11 +32,11 @@ def _check_id(exp_id: str, vault_exp_dir: str) -> str:
         raise ValueError(
             f"--id {exp_id!r} is not usable as a folder name: use letters, digits, dot, dash "
             "and underscore only, starting with a letter or digit.")
-    if os.path.isdir(vault_exp_dir):
-        for name in os.listdir(vault_exp_dir):
-            if name == exp_id or name.startswith(exp_id + " "):
+    for note_dir in filter(os.path.isdir, note_dirs):
+        for name in os.listdir(note_dir):
+            if (name.casefold() + " ").startswith(exp_id.casefold() + " "):
                 raise ValueError(
-                    f"--id {exp_id!r} already exists in {vault_exp_dir} (as {name!r}). "
+                    f"--id {exp_id!r} already exists in {note_dir} (as {name!r}). "
                     "Pick another id or remove the existing experiment first.")
     return exp_id
 
@@ -42,6 +45,32 @@ def _fill(template: str, mapping: dict) -> str:
     for k, v in mapping.items():
         template = template.replace("{{" + k + "}}", str(v))
     return template
+
+
+def _fill_document(template: str, mapping: dict) -> str:
+    """`_fill`, with each value written into the YAML block at the top so that it reads back
+    unchanged: escaped where the template quotes it, else quoted when YAML would read it
+    otherwise (`Pilot: day 3`, `Titration #2`, `[draft]`). `samples` is YAML already, and
+    `date` stays a date."""
+    m = config._FM.match(template)
+    block = template[:m.end()] if m else ""
+
+    def value(m):
+        if m[1] not in mapping:
+            return m[0]
+        text = str(mapping[m[1]])
+        before = block[block.rfind("\n", 0, m.start()) + 1:m.start()]
+        if before.count('"') % 2:
+            return json.dumps(text, ensure_ascii=False)[1:-1]
+        whole = re.search(r"(:|^ *-) +$|[\[,] *$", before) and re.match(r" *[,\]#\n]", block[m.end():])
+        if m[1] in ("samples", "date") or not whole:
+            return text
+        try:
+            plain = yaml.safe_load(f"- {text}\n- [{text}]") == [text, [text]]
+        except yaml.YAMLError:
+            plain = False
+        return text if plain else json.dumps(text, ensure_ascii=False)
+    return re.sub(r"\{\{(\w+)\}\}", value, block) + _fill(template[len(block):], mapping)
 
 
 # ⚠ CHUNK LABELS USE THE `#| label:` FORM, NOT `` ```{r name} ``. This is not a style choice.
@@ -64,9 +93,9 @@ def _qmd_stub(exp_id: str, title: str, data_dir: str, platform: str = "other",
     if r_dir is None:
         r_dir = os.path.join(os.path.dirname(data_dir), "R")
     return f'''---
-title: "{exp_id} — {title}"
+title: {json.dumps(f"{exp_id} — {title}", ensure_ascii=False)}
 analysis:
-  modality: "{platform}"
+  modality: {json.dumps(str(platform), ensure_ascii=False)}
   role: mixed
   # Opt into collaborator/publication only after reviewing the derived view.
   share: [internal]
@@ -350,9 +379,10 @@ def new(project: str, title: str, platform: str | None = None,
     platform = platform or p.get("default_platform", "other")
 
     vault_root = p["_vault_root"]
-    vault_exp_dir = config.note_dirs(p, vault_root)[0]   # primary = first entry
+    note_dirs = config.note_dirs(p, vault_root)
+    vault_exp_dir = note_dirs[0]   # primary = first entry
     os.makedirs(vault_exp_dir, exist_ok=True)
-    exp_id = _check_id(exp_id, vault_exp_dir)
+    exp_id = _check_id(exp_id, *note_dirs)
     # The id alone names the folder. Appending the title slug to it produces
     # `PROJ-cell-assay cell-assay-across-runs`, where the second half only repeats the first.
     folder_name = exp_id
@@ -417,7 +447,7 @@ def new(project: str, title: str, platform: str | None = None,
         sample_info = ingest.read_samples(existing_data)
         panel_block = ingest.panel_block(panels)
         sample_block = ingest.sample_block(sample_info)
-        samples_yaml = "[" + ", ".join(f'"{x["id"]}"' for x in sample_info["samples"]) + "]"
+        samples_yaml = json.dumps([str(x["id"]) for x in sample_info["samples"]], ensure_ascii=False)
         existing_qmd = sorted(glob_qmds(existing_data))
         qmd_path = existing_qmd[0] if existing_qmd else "(no qmd yet — create in analysis/)"
     else:
@@ -440,16 +470,16 @@ def new(project: str, title: str, platform: str | None = None,
         samples_yaml = "[]"
 
     # fill + write the lab note
-    with open(tmpl_path) as fh:
+    with open(tmpl_path, encoding="utf-8") as fh:
         tmpl = fh.read()
-    note = _fill(tmpl, {
+    note = _fill_document(tmpl, {
         "exp_id": exp_id, "project": project, "title": title, "platform": platform,
         "panel_ref": f"{exp_id} panel", "data_dir": data_dir, "analysis_qmd": qmd_path,
         "exports_dir": exports_dir, "date": date, "day": day, "template": note_template,
         "context": p.get("context", "").strip(), "related": " · ".join(p.get("related", [])),
         "samples": samples_yaml, "panel_block": panel_block, "sample_block": sample_block,
     })
-    with open(note_path, "w") as fh:
+    with open(note_path, "w", encoding="utf-8") as fh:
         fh.write(note)
     # A note template may ship a run record beside it, `<template>.run_record.md`; the wet-lab
     # one does. The bench record is its own note, `<id> — run record.md` (`role: run`), next to
@@ -462,17 +492,22 @@ def new(project: str, title: str, platform: str | None = None,
     if os.path.isfile(run_tmpl):
         run_record_path = os.path.join(note_folder, f"{exp_id} — run record.md")
         with open(run_tmpl, encoding="utf-8") as fh:
-            record = _fill(fh.read(), {
+            record = _fill_document(fh.read(), {
                 "exp_id": exp_id, "project": project, "title": title, "platform": platform,
                 "hub": os.path.splitext(os.path.basename(note_path))[0], "date": date})
         with open(run_record_path, "w", encoding="utf-8") as fh:
             fh.write(record)
     # A note with a carry-forward section receives its predecessor's: the experiment the
     # --protocol-from entry came from, else the project's newest earlier one.
+    from figtools.notefile import NotWritten
     from . import carry_forward
-    received_from = carry_forward.add(
-        note_path, cfg if cfg is not None else config.load(), project, exp_id, date,
-        protocol_plan["source_protocol"] if protocol_plan else None)
+    try:
+        received_from = carry_forward.add(
+            note_path, cfg if cfg is not None else config.load(), project, exp_id, date,
+            protocol_plan["source_protocol"] if protocol_plan else None)
+    except NotWritten as err:          # reported, as for the dashboard: the rest is still to be made
+        received_from = None
+        print(f"figtracer new: the carry-forward was not received: {err}", file=sys.stderr)
     runplan_path = None
     if template_qmd:
         # The notebook and its run plan are filled from the same mapping, so the plan's `qmd`
@@ -482,7 +517,7 @@ def new(project: str, title: str, platform: str | None = None,
                    "exp_root": _r_path(data_base), "note_dir": _r_path(note_folder),
                    "data_dir": _r_path(data_dir)}
         with open(template_qmd, encoding="utf-8") as fh:
-            body = _fill(fh.read(), mapping)
+            body = _fill_document(fh.read(), mapping)
         with open(qmd_path, "w", encoding="utf-8") as fh:
             fh.write(body)
         if template_plan:

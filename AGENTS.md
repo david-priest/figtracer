@@ -59,10 +59,11 @@ analysis runs; a manifest-tracked figure re-syncs.
   refresh one in place. Never rebuild or copy the document, and never write it while it is open in
   Word.
 - **Close out a session:** `figtracer sync` — re-embeds figures and tables into the note, updates
-  its status/log, runs notecheck and stops on findings, git-commits the data folder (never
-  pushes), and rebuilds the project dashboard.
+  its status/log, runs notecheck, git-commits the experiment's files (never pushes), and
+  rebuilds the project dashboard. It does not commit, and exits 1, when notecheck reports a
+  number or cannot run.
   It is **dry-run by default**; pass `-y` only once the user has confirmed.
-- **Share notes with a collaborator:** `figtracer export` (a clean PDF; drops the internal log).
+- **Share notes with a collaborator:** `figtracer export` (a clean PDF; drops the internal log, comments, the run record and planning notes).
 
 ## Rules of thumb
 
@@ -78,7 +79,7 @@ analysis runs; a manifest-tracked figure re-syncs.
 ## Repo hygiene (the basics — don't wreck the user's work)
 
 figtracer is git-native: an experiment's data folder is a git repo and `figtracer sync` commits it
-**locally**. That makes their work recoverable — but only if you don't do something rash. The user
+**locally**, leaving other changes in the repository alone. That makes their work recoverable — but only if you don't do something rash. The user
 may not be git-fluent, so these are on you:
 
 - **Never rewrite history.** No force-push, no `reset --hard`, no rebasing or amending commits the

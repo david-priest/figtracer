@@ -31,8 +31,11 @@ import json
 import os
 import re
 from datetime import datetime
+from typing import Callable
 
 import yaml
+
+from figtools.notefile import edit_note
 
 from . import config
 
@@ -208,15 +211,13 @@ _FM_BLOCK = re.compile(r"^(---\n)(.*?\n)(---\n)", re.DOTALL)
 _KEYLINE = re.compile(r"^(\s*)([A-Za-z0-9_]+):(.*)$")
 
 
-def set_frontmatter(note: str, updates: dict) -> bool:
+def set_frontmatter(text: str, updates: dict) -> str:
     """Set keys in a note's frontmatter, line-wise so comments and ordering survive.
     Mirrors figtracer.sync.update_frontmatter; duplicated rather than imported because
     labkit is the lower layer and must not depend on figtracer."""
-    with open(note) as fh:
-        text = fh.read()
     m = _FM_BLOCK.match(text)
     if not m:
-        return False
+        return text
     head, body, tail = m.group(1), m.group(2), m.group(3)
     lines = body.rstrip("\n").split("\n")
     seen = set()
@@ -229,21 +230,22 @@ def set_frontmatter(note: str, updates: dict) -> bool:
     for k, v in updates.items():
         if k not in seen:
             lines.append(f"{k}: {v}")
-    with open(note, "w") as fh:
-        fh.write(head + "\n".join(lines) + "\n" + tail + text[m.end():])
-    return True
+    return head + "\n".join(lines) + "\n" + tail + text[m.end():]
 
 
-def sync_note(note: str, runs: list[dict]) -> dict:
-    with open(note) as fh:
-        text = fh.read()
-    new_text = _replace_block(text, runs_table(runs))
-    changed = new_text != text
-    if changed:
-        with open(note, "w") as fh:
-            fh.write(new_text)
-    set_frontmatter(note, {"runs": len(runs), "updated": datetime.now().strftime("%Y-%m-%d")})
-    return {"note": note, "runs": len(runs), "table_changed": changed}
+def sync_note(note: str, runs: list[dict] | Callable[[], list[dict]]) -> dict:
+    """Rewrite the note's Runs table and its `runs:` count. RUNS as a function is called while
+    the note is locked, so of two `run new` at once the later write lists both runs."""
+    out = {"note": note}
+
+    def edit(text: str) -> str:
+        rows = runs() if callable(runs) else runs
+        new_text = _replace_block(text, runs_table(rows))
+        out.update(runs=len(rows), table_changed=new_text != text)
+        return set_frontmatter(new_text, {"runs": len(rows),
+                                          "updated": datetime.now().strftime("%Y-%m-%d")})
+    edit_note(note, edit)
+    return out
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -267,7 +269,7 @@ def run(args) -> int:
                       platform=args.platform or "", donors=donors,
                       source_data=args.source_data or "", notes=args.notes or "",
                       extra=_kv(args.set))
-        out = sync_note(exp["note"], read_runs(exp["root"]))
+        out = sync_note(exp["note"], lambda: read_runs(exp["root"]))
         print(json.dumps({**res, "experiment_id": exp["experiment_id"], **out}, indent=2))
         return 0
 
@@ -278,7 +280,7 @@ def run(args) -> int:
         return 0
 
     if args.run_cmd == "sync":
-        out = sync_note(exp["note"], runs)
+        out = sync_note(exp["note"], lambda: read_runs(exp["root"]))
         print(json.dumps({"experiment_id": exp["experiment_id"], **out}, indent=2))
         return 0
     return 1

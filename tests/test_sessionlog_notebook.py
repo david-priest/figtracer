@@ -98,12 +98,96 @@ def test_an_unattributed_run_is_checked_against_every_notebook(tmp_path):
     assert c.removed_chunks == []
 
 
-def test_a_notebook_the_folder_does_not_hold_is_not_judged(tmp_path):
+def test_what_a_gone_notebook_printed_is_history(tmp_path):
+    """c.qmd was archived or deleted. a.qmd has run its own setup, before or after."""
     labels = {"a.qmd": {"setup"}}
-    out, p = _log(tmp_path, _run("2026-01-01 10:00:00", "c.qmd", "── [fig-c] ──\nn 57\n"))
+    c_run = _run("2026-01-02 10:00:00", "c.qmd", "── [setup] ──\nloaded 41.37\n── [fig-c] ──\nn 57\n")
+    for text in (_run("2026-01-01 10:00:00", "a.qmd", "── [setup] ──\nloaded 333\n") + c_run,
+                 c_run + _run("2026-01-03 10:00:00", "a.qmd", "── [setup] ──\nloaded 333\n")):
+        out, p = _log(tmp_path, text)
+        c = notecheck.build_corpus(out, p, qmd_labels=labels["a.qmd"], notebook_labels=labels)
+        for value in ("41.37", "57"):
+            assert c.match(value) is None and c.match_hist(value)
+        assert c.match("333") == {"session.log:a.qmd:setup"}
+        assert c.removed_chunks == ["c.qmd:setup", "c.qmd:fig-c"] and c.gone_notebooks == []
+
+
+def test_a_renamed_notebook_keeps_a_chunk_until_it_runs_under_the_new_name(tmp_path):
+    """Renamed twice, then `counts` was run again; `medians` was not, and `extra` was dropped."""
+    labels = {"new.qmd": {"counts", "medians"}}
+    out, p = _log(tmp_path,
+                  _run("2026-01-01 10:00:00", "old.qmd", "── [medians] ──\nmedian 12.5\n")
+                  + _run("2026-01-02 10:00:00", "mid.qmd", "── [counts] ──\n41.37\n"
+                         "── [medians] ──\nmedian 56.3\n── [extra] ──\n7777 cells\n")
+                  + _run("2026-01-03 10:00:00", "new.qmd", "── [counts] ──\n55.55\n"))
+    c = notecheck.build_corpus(out, p, qmd_labels=labels["new.qmd"], notebook_labels=labels)
+    assert c.match("55.55") == {"session.log:new.qmd:counts"}
+    assert c.match("56.3") == {"session.log:mid.qmd:medians"} and c.gone_notebooks == ["mid.qmd"]
+    for value in ("41.37", "12.5", "7777"):
+        assert c.match(value) is None and c.match_hist(value)
+
+
+def test_a_rename_alone_changes_nothing_when_another_notebook_has_the_same_chunk(tmp_path):
+    """a.qmd and c.qmd both have `setup`; c.qmd is now c2.qmd and nothing was run again."""
+    labels = {"a.qmd": {"setup"}, "c2.qmd": {"setup", "fig-c"}}
+    a, c = (_run("2026-01-01 10:00:00", "a.qmd", "── [setup] ──\nloaded 333\n"),
+            _run("2026-01-02 10:00:00", "c.qmd", "── [setup] ──\nloaded 41.37\n── [fig-c] ──\nn 57\n"))
+    for text in (a + c, c + a):
+        out, p = _log(tmp_path, text)
+        corpus = notecheck.build_corpus(out, p, qmd_labels=labels["a.qmd"], notebook_labels=labels)
+        assert corpus.match("333") and corpus.match("41.37") == {"session.log:c.qmd:setup"}
+        assert corpus.match("57") and corpus.removed_chunks == [] and corpus.gone_notebooks == ["c.qmd"]
+        labels_after = {"a2.qmd": {"setup"}, "c2.qmd": {"setup", "fig-c"}}                 # both renamed
+        corpus = notecheck.build_corpus(out, p, notebook_labels=labels_after)
+        assert corpus.match("333") and corpus.match("41.37") and corpus.removed_chunks == []
+
+
+def test_a_later_run_that_names_no_notebook_ends_a_gone_notebooks_chunk(tmp_path):
+    """Only when one notebook in the folder has the chunk: `setup` may be the other one's."""
+    labels = {"a.qmd": {"setup"}, "new.qmd": {"setup", "counts"}}
+    out, p = _log(tmp_path, _run("2026-01-01 10:00:00", "old.qmd", "── [setup] ──\nloaded 333\n── [counts] ──\n41.37\n")
+                  + _run("2026-01-02 10:00:00", None, "── [setup] ──\nloaded 910\n── [counts] ──\n55.55\n"))
+    c = notecheck.build_corpus(out, p, qmd_labels=labels["new.qmd"], notebook_labels=labels)
+    assert c.match("41.37") is None and c.match_hist("41.37") and c.match("55.55")
+    assert c.match("333") and c.match("910")
+
+
+def test_an_unmarked_run_of_a_gone_notebook_is_history_once_every_notebook_has_run(tmp_path):
+    a, c_run = (_run("2026-01-01 10:00:00", "a.qmd", "── [setup] ──\nloaded\n"),
+                _run("2026-01-02 10:00:00", "c.qmd", "910 tests\n"))
+    for text in (a + c_run, c_run + a):
+        out, p = _log(tmp_path, text)
+        c = notecheck.build_corpus(out, p, notebook_labels={"a.qmd": {"setup"}})
+        assert c.match("910") is None and c.match_hist("910") and c.unmarked_runs_used == []
+        c = notecheck.build_corpus(out, p, notebook_labels={"a.qmd": {"setup"}, "c2.qmd": {"counts"}})  # renamed
+        assert c.match("910") and c.gone_notebooks == ["c.qmd"]
+
+
+def test_a_run_of_another_kind_of_notebook_is_not_judged(tmp_path):
+    """Only the .qmd files of the folder are listed, so an .Rmd there is not taken for gone."""
+    labels = {"a.qmd": {"setup"}}
+    out, p = _log(tmp_path, _run("2026-01-01 10:00:00", "c.Rmd", "── [fig-c] ──\nn 57\n"))
     c = notecheck.build_corpus(out, p, qmd_labels=labels["a.qmd"], notebook_labels=labels)
-    assert c.match("57") == {"session.log:c.qmd:fig-c"}
+    assert c.match("57") == {"session.log:c.Rmd:fig-c"}
     assert c.removed_chunks == []
+
+
+def test_the_report_names_gone_notebooks(tmp_path, monkeypatch, capsys):
+    out, _ = _log(tmp_path, _run("2026-01-01 10:00:00", "old.qmd", "── [counts] ──\n41.37\n"
+                                 "── [extra] ──\n7777 cells\n"))
+    (tmp_path / "analysis").mkdir()
+    qmd = tmp_path / "analysis" / "new.qmd"
+    qmd.write_text("```{r}\n#| label: counts\n1\n```\n", encoding="utf-8")
+    hub = tmp_path / "notes" / "EXP01.md"
+    hub.parent.mkdir()
+    hub.write_text("41.37 and 7777 cells\n", encoding="utf-8")
+    monkeypatch.setattr(notecheck, "_experiment", lambda exp=None, cwd=None: {
+        "experiment_id": "EXP01", "exports_dir": out, "analysis_qmd": str(qmd), "_note": str(hub)})
+    assert notecheck.main(["--exp", "EXP01", "--check"]) == 1
+    text = capsys.readouterr().out
+    assert "their outputs are history: old.qmd:extra" in text
+    assert "old.qmd: not in the analysis folder now" in text
+    assert "1 stale, 0 unsourced" in text
 
 
 def test_the_newest_unmarked_run_of_each_notebook_is_current(tmp_path):

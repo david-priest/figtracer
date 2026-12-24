@@ -24,7 +24,7 @@ Each worker holds its own copy of the object: one figrun R process on a CyTOF
 clustering notebook peaked at 9.7 GB with the object loaded, so eight at once
 would take most of a 64 GB machine into swap. figrun therefore records the peak
 memory of the R process tree of every run, sequential runs included, per target
-chunk, in its state directory beside the plan files. A parallel run uses those
+chunk, in its state directory. A parallel run uses those
 records to decide how many workers fit: a worker starts only while the memory
 available, less what running workers may still grow by and a reserve, holds the
 new worker's recorded peak with a margin. With no
@@ -595,24 +595,24 @@ def may_start(avail: int | None, total: int | None, need: int,
 class Worker:
     """One engine process of a --jobs run. `log_path` captures what it prints; `run_log`
     is the run block the engine writes for it (resources/figrun.R, section 2b;
-    resources/figrun_engine.py, run())."""
+    resources/figrun_engine.py, run()); `done_path` is the file it leaves as its last act."""
 
     def __init__(self, k: int, targets: list[str], cmd: list[str], estimate: int | None,
                  log_path: str, prefix: str, timings_path: str | None = None,
-                 run_log: str | None = None):
+                 run_log: str | None = None, done_path: str | None = None):
         self.k, self.targets, self.cmd, self.estimate = k, targets, cmd, estimate
         self.log_path, self.prefix, self.timings_path = log_path, prefix, timings_path
-        self.run_log = run_log
+        self.run_log, self.done_path = run_log, done_path
         self.proc = None
         self.peak = 0
         self.rss = 0
         self.started = self.ended = None
         self.reader = None
 
-    def start(self, cwd: str, env: dict) -> None:
+    def start(self, cwd: str, env: dict, stdin=None) -> None:
         self.started = time.time()
         self.proc = subprocess.Popen(self.cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                     stderr=subprocess.STDOUT, stdin=stdin, text=True, bufsize=1,
                                      errors="replace")
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -623,6 +623,15 @@ class Worker:
                 log.write(line)
                 sys.stdout.write(self.prefix + line)
                 sys.stdout.flush()
+
+    def finished(self) -> bool:
+        """Whether the engine got to the end of its run, which an exit status of 0 does
+        not say: it left `done_path`, which is removed here."""
+        try:
+            os.remove(self.done_path or "")
+            return True
+        except FileNotFoundError:
+            return False
 
     def _timed(self) -> dict[str, float]:
         """Seconds per chunk the worker ran, as the R engine timed them (resources/figrun.R)."""
@@ -649,7 +658,7 @@ class Worker:
 
 
 def run_workers(workers: list[Worker], cwd: str, env: dict, slots: int,
-                poll: float = 0.5) -> list[Worker]:
+                poll: float = 0.5, stdin=None) -> list[Worker]:
     """Start the workers in turn, one at a time and only while `slots` allows and
     may_start() says the memory is there, and wait for all of them. A worker always
     starts when none is running, so a run cannot stall on its own estimate."""
@@ -673,7 +682,7 @@ def run_workers(workers: list[Worker], cwd: str, env: dict, slots: int,
                 if not running or may_start(avail, total, need,
                                             [(w.estimate or w.peak, w.rss) for w in running]):
                     pending.pop(0)
-                    nxt.start(cwd, env)
+                    nxt.start(cwd, env, stdin)
                     running.append(nxt)
                     waiting_said = False
                 elif not waiting_said:

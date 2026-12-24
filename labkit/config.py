@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 
 import yaml
 
@@ -33,10 +34,10 @@ _BUNDLED_TEMPLATES = os.path.join(_PKG_ROOT, "templates")
 
 LOCAL_REGISTRY = "figtracer-projects.yaml"
 
-_USER_CONFIG = os.environ.get("LABKIT_CONFIG") or os.path.join(
-    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+_USER_CONFIG = os.path.expanduser(os.environ.get("LABKIT_CONFIG") or os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or "~/.config",
     "labkit", "config.yaml",
-)
+))
 
 
 def user_config() -> dict:
@@ -87,7 +88,8 @@ def load(path: str | None = None) -> dict:
         os.path.join(os.path.dirname(_USER_CONFIG), "projects.yaml"),   # alongside user config
         _BUNDLED_PROJECTS,                                              # bundled fallback (single-user)
     ]
-    proj_path = next((p for p in candidates if p and os.path.exists(p)), None)
+    candidates = [os.path.expanduser(p) for p in candidates if p]
+    proj_path = next((p for p in candidates if os.path.exists(p)), None)
     if proj_path is None:
         raise SystemExit(NO_REGISTRY)
     with open(proj_path) as fh:
@@ -112,6 +114,10 @@ def load(path: str | None = None) -> dict:
                          "projects.yaml).")
     cfg["vault_root"] = os.path.expanduser(vault)
     cfg["templates_dir"] = os.path.expanduser(cfg.get("templates_dir") or _BUNDLED_TEMPLATES)
+    for proj in (cfg.get("projects") or {}).values():
+        for key in ("data_root", "dashboard"):
+            if isinstance(proj, dict) and proj.get(key):
+                proj[key] = os.path.expanduser(str(proj[key]))
     if uc.get("data_root"):
         cfg.setdefault("_data_root_base", os.path.expanduser(uc["data_root"]))
     cfg["_registry_path"] = proj_path
@@ -154,19 +160,32 @@ def objects_lockfile(data_dir: str) -> str:
 
 
 _FM = re.compile(r"^---\n(.*?)\n---", re.DOTALL)
+_reported: set[str] = set()
+
+
+def _skipped(md_path: str, why: str) -> dict:
+    """{} for a note whose properties cannot be read, after naming it once on stderr."""
+    if md_path not in _reported:
+        _reported.add(md_path)
+        print(f"figtracer: skipped the properties of {md_path}: {why}", file=sys.stderr)
+    return {}
 
 
 def read_frontmatter(md_path: str) -> dict:
-    """Parse a note's YAML frontmatter (returns {} if none / unparseable)."""
+    """Parse a note's YAML frontmatter. Returns {} if there is none, and {} with a message on
+    stderr if it is not a YAML mapping, so that one such note does not stop a command."""
     try:
-        with open(md_path) as fh:
+        with open(md_path, encoding="utf-8") as fh:
             text = fh.read()
     except OSError:
         return {}
+    except UnicodeDecodeError:
+        return _skipped(md_path, "the note is not UTF-8")
     m = _FM.match(text)
     if not m:
         return {}
     try:
-        return yaml.safe_load(m.group(1)) or {}
+        fm = yaml.safe_load(m.group(1)) or {}
     except yaml.YAMLError:
-        return {}
+        return _skipped(md_path, "its first --- block is not valid YAML")
+    return fm if isinstance(fm, dict) else _skipped(md_path, "its first --- block is not a list of `key: value` lines")
