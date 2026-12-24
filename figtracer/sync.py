@@ -5,7 +5,8 @@ data folder (or pass --exp); in one shot it:
 
   1. figures  — (re)assemble + embed any figure specs in the data folder into the note
   2. status   — update the note's frontmatter (status / updated) + append a log entry
-  3. commit   — git-commit the data folder (never pushes); stamp the commit into frontmatter
+  3. commit   — git-commit this experiment's files, not the rest of the repository (never
+                pushes); stamp the commit into frontmatter
   4. index    — rebuild the project's Mission Control dashboard
 
 Dry-run by DEFAULT: it prints the plan and changes nothing. Add `-y/--yes` to execute.
@@ -22,6 +23,7 @@ import subprocess
 import sys
 from datetime import datetime
 
+from figtools.notefile import edit_note
 from labkit import config as lkconfig
 
 STATUSES = ["planning", "staining", "acquired", "analysing", "done", "blocked"]
@@ -162,11 +164,13 @@ _KEYLINE = re.compile(r"^(\s*)([A-Za-z0-9_]+):(.*)$")
 
 
 def update_frontmatter(note: str, updates: dict) -> bool:
-    with open(note) as fh:
-        text = fh.read()
+    return edit_note(note, lambda text: _set_keys(text, updates)) is not None
+
+
+def _set_keys(text: str, updates: dict) -> str | None:
     m = _FM_BLOCK.match(text)
     if not m:
-        return False
+        return None
     head, body, tail = m.group(1), m.group(2), m.group(3)
     lines = body.rstrip("\n").split("\n")
     seen = set()
@@ -182,10 +186,7 @@ def update_frontmatter(note: str, updates: dict) -> bool:
     for key, val in updates.items():
         if key not in seen:
             lines.append(f"{key}: {val}")
-    new_text = head + "\n".join(lines) + "\n" + tail + text[m.end():]
-    with open(note, "w") as fh:
-        fh.write(new_text)
-    return True
+    return head + "\n".join(lines) + "\n" + tail + text[m.end():]
 
 
 def append_log(note: str, when: str, status: str | None, note_text: str | None,
@@ -198,12 +199,7 @@ def append_log(note: str, when: str, status: str | None, note_text: str | None,
     if figures:
         lines.append("- figures updated: " + ", ".join(figures))
     block = "\n".join(lines) + "\n"
-    with open(note) as fh:
-        text = fh.read()
-    if not text.endswith("\n"):
-        text += "\n"
-    with open(note, "w") as fh:
-        fh.write(text + "\n" + block)
+    edit_note(note, lambda text: text + ("" if text.endswith("\n") else "\n") + "\n" + block)
 
 
 # ── git ──────────────────────────────────────────────────────────────────────
@@ -220,9 +216,70 @@ def git_head(data_dir: str) -> str | None:
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def git_dirty(data_dir: str) -> bool:
-    r = _git(data_dir, "status", "--porcelain")
-    return bool(r.stdout.strip())
+def _pathspecs(data_dir: str, paths: list[str]) -> list[str]:
+    """``paths`` for git: read literally, and in any letter case where the repository ignores case
+    (macOS), since the index keeps the old spelling of a folder renamed only in case."""
+    icase = _git(data_dir, "config", "--bool", "core.ignorecase").stdout.strip() == "true"
+    return [f":({'icase,' if icase else ''}literal){path}" for path in paths]
+
+
+def changed_files(data_dir: str, paths: list[str] | None = None) -> int:
+    """Changed and untracked files in the repository of ``data_dir``, or only under ``paths``."""
+    return len(_changes(data_dir, paths))
+
+
+def _changes(data_dir: str, paths: list[str] | None = None) -> list[str]:
+    """`git status`, one line for each of `changed_files`."""
+    r = _git(data_dir, "status", "--porcelain", "--untracked-files=all",
+             *(["--", *_pathspecs(data_dir, paths)] if paths else []))
+    if r.returncode != 0:
+        raise GitSyncError(f"git status failed: {_git_error(r)}")
+    return r.stdout.splitlines()
+
+
+def commit_paths(data_dir: str, exports_dir: str | None, others: list[str | None],
+                 theirs: list[str] = ()) -> list[str]:
+    """The paths a sync of one experiment commits. Several experiments share a repository, and
+    another one's unfinished work must not go into this one's commit.
+
+    The experiment's folder is `data_dir`, or the folder above it when `data_dir` is a `data/`
+    with the outputs beside it, as `figtracer new` makes it, or in `analysis/`, unless another
+    experiment's notebook or outputs (`theirs`) lie there too. `exports_dir` and `others` (the
+    notebook, the note's folder, a document sync refreshed) are added where they lie elsewhere
+    in the same repository; a path in another one (a vault), or that git ignores, is left out.
+
+    The session log beside the outputs always goes in, since notecheck reads the note's numbers
+    from it, and so does the object registry at the top of the repository.
+    """
+    def located(path):
+        """The repository of a path, and the path with its folder spelled as on the disk."""
+        path = os.path.realpath(os.path.expanduser(str(path)))
+        folder, name = (path, "") if os.path.isdir(path) else os.path.split(path)
+        r = _git(folder, "rev-parse", "--show-toplevel", "--show-prefix")
+        if r.returncode != 0:
+            return None, path
+        top, prefix = r.stdout.split("\n")[:2]
+        return top, os.path.join(top, prefix + name).rstrip(os.sep)
+
+    repo, data_dir = located(data_dir)
+    above = os.path.dirname(data_dir)
+    outputs = located(exports_dir or os.path.join(above, "outputs"))[1]
+    beside = os.path.dirname(outputs) in (above, os.path.join(above, "analysis"))
+    shared = any(os.path.exists(p) and os.path.realpath(p).startswith(above + os.sep) for p in theirs)
+    scaffolded = (os.path.basename(data_dir) == "data" and (exports_dir or os.path.isdir(outputs))
+                  and beside and not shared)
+    records = [os.path.join(above, p) for p in ("session.log", "analysis/session.log") if exports_dir and beside]
+    records += [os.path.join(repo, p) for p in ("figtracer-objects.yml", ".figtracer/OBJECTS.jsonl") if repo]
+    out = []
+    for path in [above if scaffolded else None, data_dir, exports_dir, *others, *filter(os.path.exists, records)]:
+        if not path:
+            continue
+        top, path = located(path)
+        if (os.path.exists(path) and top == repo
+                and not any(path == p or path.startswith(p + os.sep) for p in out)
+                and _git(data_dir, "check-ignore", "-q", "--", path).returncode != 0):
+            out.append(path)
+    return out
 
 
 class GitSyncError(RuntimeError):
@@ -233,27 +290,36 @@ def _git_error(result: subprocess.CompletedProcess) -> str:
     return (result.stderr or result.stdout or "unknown git error").strip()
 
 
-def commit_data_dir(data_dir: str, message: str) -> tuple[str, bool]:
-    """Stage and commit ``data_dir`` without mistaking failures for a clean tree.
+def commit_data_dir(data_dir: str, message: str, paths: list[str] | None = None) -> tuple[str, bool]:
+    """Stage and commit ``data_dir``, or ``paths`` (`commit_paths`), and nothing else in the
+    repository, without mistaking failures for a clean tree.
 
     Returns ``(head, committed)``.  A clean index is a successful no-op and uses
     the existing HEAD; every real git failure raises ``GitSyncError`` so callers
     cannot stamp stale provenance or continue to Mission Control.
     """
-    added = _git(data_dir, "add", "-A")
-    if added.returncode != 0:
-        raise GitSyncError(f"git add failed: {_git_error(added)}")
+    # git add refuses an empty folder, and with no path at all it takes the whole tree.
+    paths = [p for p in ([data_dir] if paths is None else paths) if changed_files(data_dir, [p])]
+    if paths:
+        added = _git(data_dir, "add", "-A", "--", *_pathspecs(data_dir, paths))
+        if added.returncode != 0:
+            raise GitSyncError(f"git add failed: {_git_error(added)}")
 
-    staged = _git(data_dir, "diff", "--cached", "--quiet", "--exit-code")
-    if staged.returncode == 1:
-        committed = _git(data_dir, "commit", "-m", message)
+    # git commit refuses a path it knows no file under, so only the paths with a change are named.
+    # Naming them also leaves what is already staged elsewhere out of the commit, and staged.
+    changed = []
+    for path in paths:
+        staged = _git(data_dir, "diff", "--cached", "--quiet", "--exit-code",
+                      "--", *_pathspecs(data_dir, [path]))
+        if staged.returncode == 1:
+            changed.append(path)
+        elif staged.returncode != 0:
+            raise GitSyncError(f"could not inspect staged changes: {_git_error(staged)}")
+    if changed:
+        committed = _git(data_dir, "commit", "-m", message, "--", *_pathspecs(data_dir, changed))
         if committed.returncode != 0:
             raise GitSyncError(f"git commit failed: {_git_error(committed)}")
-        made_commit = True
-    elif staged.returncode == 0:
-        made_commit = False
-    else:
-        raise GitSyncError(f"could not inspect staged changes: {_git_error(staged)}")
+    made_commit = bool(changed)
 
     head = git_head(data_dir)
     if not head:
@@ -328,11 +394,12 @@ def main(argv=None) -> int:
     ap.add_argument("--committed-only", action="store_true",
                     help="figsync: resolve 'latest' to the newest git-committed render")
     ap.add_argument("--no-index", action="store_true", help="skip Mission Control rebuild")
-    ap.add_argument("--no-commit", action="store_true", help="don't git-commit the data folder")
+    ap.add_argument("--no-commit", action="store_true", help="don't git-commit the experiment's files")
     ap.add_argument("--no-notecheck", action="store_true",
                     help="skip the note number-provenance check")
     ap.add_argument("--allow-note-drift", action="store_true",
-                    help="commit even when a note carries numbers absent from outputs")
+                    help="commit even when a note carries numbers absent from outputs, or "
+                         "notecheck could not run")
     ap.add_argument("--strict-documents", action="store_true",
                     help="a number on a slide or in a Word document absent from outputs blocks the "
                          "commit too (reported either way)")
@@ -360,6 +427,7 @@ def main(argv=None) -> int:
     print(f"  data_dir   : {data_dir}")
 
     figures_done: list[str] = []
+    documents_done: list[str] = []
     placement_left = 0
 
     # 1 — figures
@@ -439,6 +507,7 @@ def main(argv=None) -> int:
                     _do(execute, f"documents: {t}: {len(done)} figure(s) refreshed in place "
                                  f"({', '.join(w for w, _ in done)})")
                     figures_done.append(f"document:{t}")
+                    documents_done.append(docs[t]["_path"])
                 if dres["current"]:
                     _do(execute, f"documents: {len(dres['current'])} deck(s)/document(s) current")
                 for t in dres["locked"]:
@@ -494,15 +563,17 @@ def main(argv=None) -> int:
     # a typo into provenance. See figtracer/notecheck.py for why re-reading does not
     # substitute for this.
     note_drift = 0
+    unchecked = blocked = False
     if args.no_notecheck:
         _do(execute, "notecheck: skipped (--no-notecheck)")
     else:
         from figtracer import notecheck as ntc
         try:
-            nres = ntc.diagnose(exp=eid)
+            nres = ntc.diagnose(exp=eid, config=args.config)
         except ValueError as exc:
             print(f"      ! notecheck could not run: {exc}")
             nres = None
+            unchecked = True
         if nres is not None:
             # Every finding, not just the unsourced ones: a STALE number - true in an
             # earlier run, not in this one - is the more dangerous of the two, because
@@ -540,35 +611,57 @@ def main(argv=None) -> int:
                           f"{corpus.get('session_log_runs', '?')} run(s) of session.log")
 
     # 3 — commit
-    _step(3, "Commit data folder")
+    _step(3, "Commit the experiment's files")
     commit_hash = None
     if args.no_commit:
         _do(execute, "skipped (--no-commit)")
+    elif not data_dir or not is_git_repo(data_dir):
+        _do(execute, "data_dir is not a git repo — skipping commit")
+    elif unchecked and not args.allow_note_drift:
+        # Committing would put unchecked numbers on record as if they had been checked.
+        blocked = True
+        _do(execute, "BLOCKED — notecheck could not run (step 2)")
+        print("      ! not committing. Correct what notecheck names above, then sync again.")
     elif note_drift and not args.allow_note_drift:
         # Refusing is the whole point: committing an unsourced number is what makes it
         # look checked. A number that was never meant to come from the analysis is
         # declared in the note itself, which is auditable, rather than with this flag:
         # `notecheck_sections:` for bench sections, a notecheck:off block for a paragraph
         # quoting an external source, `notecheck_ignore:` for a standing non-result.
+        blocked = True
         _do(execute, f"BLOCKED — {note_drift} unsourced number(s) in the note")
         print("      ! not committing. Fix the numbers. One that is not from the analysis is")
         print("        declared in the note: `notecheck_sections:` in its frontmatter (check only")
         print("        these headings), <!-- notecheck:off --> and <!-- notecheck:on --> around a")
         print("        paragraph, or `notecheck_ignore:` for one value. --allow-note-drift overrides.")
-    elif not data_dir or not is_git_repo(data_dir):
-        _do(execute, "data_dir is not a git repo — skipping commit")
-    elif not git_dirty(data_dir) and not execute:
-        _do(execute, "(working tree currently clean — figure embed may dirty it)")
     else:
+        theirs = [os.path.expanduser(str(fm.get(key) or "")) for fm in _all_experiment_notes(cfg)
+                  if str(fm["experiment_id"]) != eid for key in ("exports_dir", "analysis_qmd")]
+        paths = commit_paths(data_dir, exports_dir,
+                             [exp.get("analysis_qmd"), os.path.dirname(note), *documents_done], theirs)
         msg = f"sync {eid}: {when}" + (f" — {args.note_text}" if args.note_text else "")
-        _do(execute, f'git add -A && git commit -m "{msg}"  (no push)')
+        try:
+            mine = _changes(data_dir, paths) if paths else []
+            changed, elsewhere = len(mine), [c for c in _changes(data_dir) if c not in mine]
+            if not changed and not execute:
+                _do(execute, "(the experiment's files are currently clean — figure embed may dirty them)")
+            else:
+                _do(execute, f'git commit -m "{msg}"  (no push), {changed} changed file(s) in:')
+                for path in paths:
+                    print(f"          {path}")
+            if elsewhere:
+                _do(execute, f"{len(elsewhere)} other change(s) in the repository left alone: outside {eid}'s paths")
+                for c in elsewhere[:5]:
+                    print(f"          {c[3:]}")
+                if len(elsewhere) > 5:
+                    print(f"          and {len(elsewhere) - 5} more")
+            if execute:
+                commit_hash, made_commit = commit_data_dir(data_dir, msg, paths)
+        except GitSyncError as exc:
+            print(f"      ! {exc}")
+            print("\n  Sync stopped: git provenance was not updated.\n")
+            return 1
         if execute:
-            try:
-                commit_hash, made_commit = commit_data_dir(data_dir, msg)
-            except GitSyncError as exc:
-                print(f"      ! {exc}")
-                print("\n  Sync stopped: git provenance was not updated.\n")
-                return 1
             if made_commit:
                 print(f"      ✓ committed {commit_hash}")
             else:
@@ -595,15 +688,19 @@ def main(argv=None) -> int:
         print("  Dry run complete. Re-run with -y / --yes to apply.\n")
     else:
         print("  Sync complete.\n")
+    if blocked:
+        sys.stdout.flush()
+        print("  ! the commit is blocked (step 3) — exit 1\n", file=sys.stderr)
     if placement_left:
         # Not a reason to hold the commit, as unsourced numbers are: a figure missing from
         # the note puts nothing false on record. It is a reason not to read this as done.
         from figtracer import figsync
+        rc = 1 if blocked else figsync.PLACEMENT_EXIT
         sys.stdout.flush()
         print(f"  ! {placement_left} figure(s)/table(s) not shown in the notes (step 1) — "
-              f"exit {figsync.PLACEMENT_EXIT}\n", file=sys.stderr)
-        return figsync.PLACEMENT_EXIT
-    return 0
+              f"exit {rc}\n", file=sys.stderr)
+        return rc
+    return 1 if blocked else 0
 
 
 if __name__ == "__main__":

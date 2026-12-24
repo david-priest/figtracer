@@ -93,6 +93,18 @@ def test_swap_from_the_manifest_refreshes_in_place_and_rerecords(tmp_path, monke
     assert "already holds the newest render" in capsys.readouterr().out
 
 
+def test_swap_keeps_the_mark_of_a_deck_edited_by_hand(tmp_path, monkeypatch, capsys):
+    from tests.test_deck import _status_deck
+    root = _exp(tmp_path)
+    outputs = _scoped(monkeypatch, root)
+    deck = _status_deck(root)
+    embeds.record(deck, outputs=outputs, title="status", scope="EXP")
+    ooxml.set_core_properties(deck, description="a hand edit")
+    assert docmod.main(["swap", deck, "--title", "UMAP_merged", "--exp", "EXP", "-y"]) == 0
+    assert "re-recorded status" in capsys.readouterr().out
+    assert embeds.target(deck, outputs, "status")[0] == str(root / "deck" / "status v2.pptx")
+
+
 def test_swap_with_given_files_and_the_svg_rule(tmp_path, monkeypatch, capsys):
     root = _exp(tmp_path)
     _scoped(monkeypatch, root)

@@ -14,7 +14,7 @@ Every chunk figrun may run carries a label, as a chunk option:
 ```
 ````
 
-An R chunk may use the inline form instead, ```` ```{r example_scatter} ````. Labels are unique across the notebook, every language and `eval: false` chunks included, and figrun stops on a duplicate. The label is the chunk's identity: figrun addresses chunks by it, the savers record it as `chunk_label`, and `figtracer slog <label>` reads that chunk's console output. An unlabelled chunk never enters a figrun plan, so it can be neither a target nor a prerequisite, and figrun reports how many it ignored. `figtracer doctor analysis` reports an evaluated R or Python chunk that holds code and has no label ([ANALYSIS_DOCTOR.md](ANALYSIS_DOCTOR.md)).
+An R chunk may use the inline form instead, ```` ```{r example_scatter} ````. A comment after an option's value (`#| eval: false  # run by hand`) is not part of the value, as in YAML. Labels are unique across the notebook, every language and `eval: false` chunks included, and figrun stops on a duplicate. The label is the chunk's identity: figrun addresses chunks by it, the savers record it as `chunk_label`, and `figtracer slog <label>` reads that chunk's console output. An unlabelled chunk never enters a figrun plan, so it can be neither a target nor a prerequisite, and figrun reports how many it ignored. `figtracer doctor analysis` reports an evaluated R or Python chunk that holds code and has no label ([ANALYSIS_DOCTOR.md](ANALYSIS_DOCTOR.md)).
 
 ## Where the notebook sits
 
@@ -140,7 +140,9 @@ Python chunks run in the first of: `--python PATH`, the experiment's `.venv/bin/
 - A processing chunk runs only when it is named as a target with `--allow-expensive`, and the option lifts the guard on the named chunks only.
 - Each engine sets the execution context, so a saver that follows it records the notebook and the chunk of every save in the run.
 - Each manifest line the run adds is verified before the run reports success: it carries a target's label, sits under this experiment's `outputs/`, names this notebook, and points at a figure file that is not a blank render or at a table that matches its record. Lines are matched by chunk label, so a title built at run time is checked like any other.
+- A target that added no line, because a condition or an empty loop skipped its saves, is named as not verified and the call exits 1, when the call named it or an older render of it is still the newest of its title. A figure or table chunk that `--changed` or `--awaiting` selected and that has never rendered is only named in a note; declare one that only defines a saver function with `#| figrun-role: setup`. The other targets' renders are verified and compared with the notes as usual.
 - Console output, warnings, errors and one marker per chunk go to the experiment's `session.log` as one run block ([SESSION_LOG.md](SESSION_LOG.md)), or to the file the notebook's front matter names (`figrun: {session_log: logs/session.log}`). The output of `--jobs` workers is joined into the same block.
+- Runs of one experiment take turns, so their blocks never mix: a second call says that it waits, and reads the notebook again when its turn comes. After a call that was killed, the turn ends with the R or Python process it had started. `--dry-run`, `--list` and a call that is refused do not wait.
 - In Python, every matplotlib figure is closed after each chunk, and the backend is Agg unless `MPLBACKEND` is set.
 
 ## What figrun refuses
@@ -151,6 +153,7 @@ Python chunks run in the first of: `--python PATH`, the experiment's `.venv/bin/
 - A save, under figrun, that cannot name its notebook and chunk.
 - A notebook outside `<experiment>/analysis/`.
 - In Python, a chunk at or before the last target that holds a shell line (`!`), a cell magic (`%%`) or any other code that does not parse; a line magic such as `%matplotlib inline` is dropped, with a note in the log. An interpreter whose figtracer predates the execution context is refused before the first chunk, and a chunk that calls `sys.exit()` fails the run.
+- In both languages, a run whose engine did not reach its end is not verified, also when it exited 0: a chunk that calls `quit()`, or one that fails under `options(error = ...)`, ends R with status 0.
 
 ## A minimal R notebook
 

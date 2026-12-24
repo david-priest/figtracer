@@ -1,6 +1,6 @@
 # Multipanel figures: the figure spec
 
-`figtracer fig assemble <spec.yaml>` composes single-panel SVGs into one labelled figure at a journal's width, and `figtracer fig embed <spec.yaml> --note <note.md>` also renders it to PNG and writes it into a note. Re-running either after a panel is re-saved rebuilds the figure from the panels' newest renders; `figtracer fig watch <spec.yaml>` re-runs it when a panel changes.
+`figtracer fig assemble <spec.yaml>` composes single-panel SVGs into one labelled figure at a journal's width, and `figtracer fig embed <spec.yaml> --note <note.md>` also renders it to PNG and writes it into a note. Re-running either after a panel is re-saved rebuilds the figure from the panels' newest renders; `figtracer fig watch <spec.yaml>` re-runs it when a panel changes. `embed` rebuilds the heading, the picture, the provenance table and the font notes of its section of the note. Whatever else has been written in the section is kept, below the provenance table; the legend it belongs to is then left as it is, also when the panels change. A legend that is still the skeleton follows the panels.
 
 ## A spec
 

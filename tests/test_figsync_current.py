@@ -4,10 +4,16 @@ Every sync used to re-rasterise every placed figure — 33 pdftoppm runs at 300 
 one experiment — and rewrite every PNG, so the Drive client re-uploaded all of them
 each time. Renders are PNGs here so no pdftoppm is needed.
 """
+import errno
 import json
 import os
+import shutil
 import time
 
+import pytest
+from PIL import Image
+
+from figtools.register import register_figure
 from figtracer import figsync
 
 
@@ -115,3 +121,143 @@ def test_place_with_an_ambiguous_note_says_what_to_pass(tmp_path, capsys):
     rc = figsync.cmd_place(args, "EXP", None, figs, notes)
     err = capsys.readouterr().err
     assert rc == 2 and "matched 2" in err and "Pass the full basename" in err
+
+
+# ── which render an attachment was made from ─────────────────────────────────
+# "Current" was the attachment's file being newer than the render's. A replacement whose file is
+# older, a render that lands while sync is writing the one before it, and an attachment whose
+# writing was cut short all passed that test, and drift said ok while the note showed the wrong
+# picture. Real PNGs from here on, since the record sits in the PNG.
+
+BLUE, RED = (0, 0, 255), (255, 0, 0)
+
+
+def _picture(path, colour, hours_ago=0):
+    Image.new("RGB", (60, 60), colour).save(path)
+    when = time.time() - 3600 * hours_ago
+    os.utime(path, (when, when))
+    return str(path)
+
+
+def _noted(tmp_path, *titles):
+    """An experiment EXP with a note that embeds TITLES, and nothing rendered yet."""
+    note_dir = tmp_path / "vault" / "EXP"
+    note_dir.mkdir(parents=True)
+    note = note_dir / "EXP.md"
+    note.write_text("".join(f"![[EXP_{t}.png]]\n" for t in titles) + "\n# Log\n")
+    return tmp_path / "exp", (str(note_dir), str(note_dir / "attachments"), [str(note)])
+
+
+def _save(root, title, colour, saved_at):
+    """A render of TITLE and its MANIFEST line, as a saver leaves them."""
+    rel = f"exp/{saved_at.replace(':', '.')}_{title}.png"
+    (root / "outputs" / "exp").mkdir(parents=True, exist_ok=True)
+    path = _picture(root / "outputs" / rel, colour)
+    with open(root / "outputs" / "MANIFEST.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"title": title, "rel_path": rel, "embed": True, "saved_at": saved_at}) + "\n")
+    return path
+
+
+def _figs(root):
+    return figsync.resolve_figures(str(root), walk_up=False)
+
+
+def _shown(attach, title):
+    with Image.open(os.path.join(attach, f"EXP_{title}.png")) as im:
+        im.load()
+        return im.convert("RGB").getpixel((30, 30))
+
+
+def _stale(root, attach, notes):
+    return figsync.placement_status(_figs(root), "EXP", notes, attach)["stale"]
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_replacement_figure_older_than_the_attachment_reaches_the_note(tmp_path, capsys, recorded):
+    root, (note_dir, attach, notes) = _noted(tmp_path, "scheme")
+    first = _picture(tmp_path / "schemeA.png", BLUE, hours_ago=3)
+    register_figure(first, title="scheme", outputs=str(root / "outputs"))
+    _sync(_figs(root), note_dir, attach, notes)
+    if not recorded:                     # as an attachment written before there were records
+        shutil.copyfile(first, os.path.join(attach, "EXP_scheme.png"))
+    time.sleep(1.1)                      # a MANIFEST time has whole seconds
+    register_figure(_picture(tmp_path / "schemeB.png", RED, hours_ago=5), title="scheme",
+                    outputs=str(root / "outputs"))
+    figsync.cmd_drift(_figs(root), "EXP", notes, set(), attach)
+    assert "[STALE" in capsys.readouterr().out
+    assert _sync(_figs(root), note_dir, attach, notes)["synced"] == ["scheme"]
+    assert _shown(attach, "scheme") == RED
+    assert _stale(root, attach, notes) == []
+
+
+def test_renders_that_land_during_a_sync_are_picked_up_by_the_next(tmp_path, monkeypatch):
+    titles = ["fig_a", "fig_b", "fig_c"]
+    root, (note_dir, attach, notes) = _noted(tmp_path, *titles)
+    for t in titles:
+        _save(root, t, BLUE, "2026-01-02T10:00:00")
+    figs, real = _figs(root), figsync._rasterize
+
+    def rasterize(src, dst, dpi=300):
+        if _figs(root)["fig_a"]["saved_at"] == "2026-01-02T10:00:00":
+            for t in titles:
+                _save(root, t, RED, "2026-01-02T11:00:00")
+        real(src, dst, dpi)
+    monkeypatch.setattr(figsync, "_rasterize", rasterize)
+    _sync(figs, note_dir, attach, notes)
+    assert _stale(root, attach, notes) == titles
+    assert _sync(_figs(root), note_dir, attach, notes)["synced"] == titles
+    assert [_shown(attach, t) for t in titles] == [RED] * 3
+    assert _sync(_figs(root), note_dir, attach, notes)["current"] == titles
+
+
+@pytest.mark.parametrize("how", ["disk full", "stopped", "no error reported"])
+def test_a_rasterisation_cut_short_leaves_the_old_picture(tmp_path, monkeypatch, how):
+    root, (note_dir, attach, notes) = _noted(tmp_path, "fig_a")
+    _save(root, "fig_a", BLUE, "2026-01-02T10:00:00")
+    _sync(_figs(root), note_dir, attach, notes)
+    _save(root, "fig_a", RED, "2026-01-02T11:00:00")
+
+    def cut_short(src, dst, dpi=300):
+        with open(src, "rb") as fh, open(dst, "wb") as out:
+            out.write(fh.read()[:100])
+        if how == "disk full":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        if how == "stopped":
+            raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(figsync, "_rasterize", cut_short)
+        if how == "stopped":
+            with pytest.raises(KeyboardInterrupt):
+                _sync(_figs(root), note_dir, attach, notes)
+        else:
+            assert [t for t, _ in _sync(_figs(root), note_dir, attach, notes)["failed"]] == ["fig_a"]
+    assert _shown(attach, "fig_a") == BLUE and os.listdir(attach) == ["EXP_fig_a.png"]
+    assert _stale(root, attach, notes) == ["fig_a"]
+    assert _sync(_figs(root), note_dir, attach, notes)["synced"] == ["fig_a"]
+    assert _shown(attach, "fig_a") == RED
+
+
+def test_an_attachment_without_a_record_is_judged_by_the_times_and_left_alone(tmp_path):
+    root, (note_dir, attach, notes) = _noted(tmp_path, "fig_a")
+    render = _save(root, "fig_a", BLUE, "2026-01-02T10:00:00")
+    os.makedirs(attach)
+    old = os.path.join(attach, "EXP_fig_a.png")
+    shutil.copyfile(render, old)
+    before = open(old, "rb").read()
+    assert _sync(_figs(root), note_dir, attach, notes)["current"] == ["fig_a"]
+    assert open(old, "rb").read() == before
+    _sync(_figs(root), note_dir, attach, notes, force=True)
+    with Image.open(old) as im:
+        assert json.loads(im.info["figtracer"]) == {
+            "rel_path": _figs(root)["fig_a"]["rel_path"], "saved_at": "2026-01-02T10:00:00", "dpi": 300}
+    assert _shown(attach, "fig_a") == BLUE
+
+
+def test_a_render_written_again_in_place_is_picked_up(tmp_path):
+    root, (note_dir, attach, notes) = _noted(tmp_path, "fig_a")
+    render = _save(root, "fig_a", BLUE, "2026-01-02T10:00:00")
+    _sync(_figs(root), note_dir, attach, notes)
+    _picture(render, RED, hours_ago=-1)
+    assert _stale(root, attach, notes) == ["fig_a"]
+    _sync(_figs(root), note_dir, attach, notes)
+    assert _shown(attach, "fig_a") == RED

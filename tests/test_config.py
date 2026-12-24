@@ -7,6 +7,8 @@ Control index) rely on it never raising, so these tests guard that.
 
 `tmp_path` is a pytest fixture: a fresh temp directory per test, auto-cleaned.
 """
+import pytest
+
 from labkit import config
 
 
@@ -41,6 +43,14 @@ def test_frontmatter_must_be_at_file_start(tmp_path):
     # A leading blank line means the `^---` anchor won't match -> {}.
     md = _write(tmp_path, "\n---\nexperiment_id: ABC-1\n---\n")
     assert config.read_frontmatter(md) == {}
+
+
+@pytest.mark.parametrize("block", [b"Reading list", b"- one\n- two", b"foo: [unclosed", b"title: caf\xe9"])
+def test_a_note_without_usable_properties_is_named_once_and_skipped(tmp_path, capsys, block):
+    p = tmp_path / "note.md"
+    p.write_bytes(b"---\n" + block + b"\n---\n")
+    assert config.read_frontmatter(str(p)) == config.read_frontmatter(str(p)) == {}
+    assert capsys.readouterr().err.count(str(p)) == 1
 
 
 # ── note_dirs: a project's notes need not live under one folder ──────────────
@@ -118,6 +128,38 @@ def test_a_local_registry_names_its_own_vault_root(tmp_path, monkeypatch, no_mac
     os.chdir(os.path.dirname(str(tmp_path)))
     assert config.load(str(tmp_path / config.LOCAL_REGISTRY))["vault_root"] == \
         str(tmp_path / "Lab notes")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch, no_machine_registry):
+    """A home folder holding the user config and, beside it, a registry written with ~."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    (home / "config.yaml").write_text("vault_root: ~/notes\n", encoding="utf-8")
+    (home / "projects.yaml").write_text(
+        "projects:\n  DEMO:\n    vault_dir: Experiments\n    data_root: ~/data/demo\n"
+        "    dashboard: ~/notes/Mission Control.md\n", encoding="utf-8")
+    monkeypatch.setattr(config, "_USER_CONFIG", str(home / "config.yaml"))
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    return home
+
+
+def test_a_home_path_in_the_machine_registry_is_expanded(tmp_path, home):
+    """`data_root: "~/data/demo"`, as the setup guide has it, was joined as typed, and the
+    scaffold made a folder named ~ in the working directory."""
+    from labkit import scaffold
+    res = scaffold.new("DEMO", "Pilot", exp_id="DEMO-pilot")
+    assert os.listdir(tmp_path / "work") == []
+    assert res["data_dir"] == str(home / "data" / "demo" / "DEMO-pilot" / "data")
+    assert config.load()["projects"]["DEMO"]["dashboard"] == str(home / "notes" / "Mission Control.md")
+
+
+def test_projects_file_may_start_with_a_tilde(home):
+    (home / "projects.yaml").rename(home / "registry.yaml")
+    (home / "config.yaml").write_text("vault_root: ~/notes\nprojects_file: ~/registry.yaml\n", encoding="utf-8")
+    assert config.load()["_registry_path"] == str(home / "registry.yaml")
 
 
 def test_an_explicit_registry_still_wins(tmp_path, monkeypatch, no_machine_registry):

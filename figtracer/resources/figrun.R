@@ -1728,4 +1728,7 @@ local(envir = new.env(parent = parent.env(globalenv())), {
   }
   say("\nfigrun: done — ", length(plan_labels), " chunks, ",
       length(targets), " targeted")
+  # figrun.py takes a run without this file as one that ended early, whatever R's exit
+  # status: quit() in a chunk, or an error under options(error = ), exits 0.
+  if (!is.null(PLAN$done_path)) invisible(file.create(PLAN$done_path))
 })

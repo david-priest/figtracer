@@ -69,6 +69,29 @@ def walk_objects(root: str):
                 yield os.path.join(dirpath, fn)
 
 
+def _under(path: str, root: str) -> bool:
+    """Whether ``path`` is below the folder ``root``: compared as folders, not as text, since
+    ``--dir`` can name one through a link or in another case."""
+    while (parent := os.path.dirname(path)) != path:
+        if os.path.exists(parent) and os.path.samefile(parent, root):
+            return True
+        path = parent
+    return False
+
+
+def _in_folder(objs: dict, root: str, base: str) -> dict:
+    """The objects below ``root``. The lockfile lists every experiment of the repository, and two
+    of them often have a file of the same name, so a name counts only in the folder asked for."""
+    return objs if root == base else {n: r for n, r in objs.items() if _under(O.to_abs(r["path"], base), root)}
+
+
+def _object_folder(args, root: str) -> str:
+    """Where `bless` and `trash` look: with `--exp`, the experiment's folder and not only its `data/`, since `figtracer
+    new` puts derived objects beside that one."""
+    by_exp = getattr(args, "exp", None) and not getattr(args, "dir", None)
+    return os.path.dirname(root) if by_exp and os.path.basename(root) == "data" else root
+
+
 def _human(n: int | None) -> str:
     if not n:
         return "0 B"
@@ -169,6 +192,7 @@ def cmd_scan(args) -> int:
     if root != base:
         print(f"  (git root  : {base})")
 
+    O.load_lockfile(lock_path)           # one that cannot be read stops the scan before the hashing
     n = [0]
     def _tick(p):
         n[0] += 1
@@ -178,14 +202,23 @@ def cmd_scan(args) -> int:
         print("", file=sys.stderr)
 
     jsonl = read_jsonl(base)
-    prev = O.load_lockfile(lock_path)
-    lock = O.reconcile(fs, jsonl, base_dir=base, prev=prev,
-                       experiment_id=eid or prev.get("experiment_id"))
+    prev = O.load_lockfile(lock_path)    # read now: an object can be blessed while the scan hashes
+    # One lockfile serves the whole repository. What lies outside the scan root was not looked at
+    # and stays as recorded, unless its file has moved into the scan root.
+    scanned = {r["hash"] for r in fs}
+    keep = [name for name, r in prev["objects"].items()
+            if not _under(path := O.to_abs(r["path"], base), root)
+            and (os.path.exists(path) or r["hash"] not in scanned)]
+    owner = prev.get("experiment_id")
+    lock = O.reconcile(fs, jsonl, base_dir=base, prev=prev, keep=keep,
+                       experiment_id=(owner or eid) if keep else (eid or owner))
 
     total = sum(r.get("size") or 0 for r in lock["objects"].values())
     print(f"\n  [1] Objects ({len(lock['objects'])}, {_human(total)} total)"
           + (f"  ·  {len(jsonl)} R record(s) folded in" if jsonl else "  ·  no R records yet"))
     _print_objects(lock)
+    if keep:
+        print(f"      ({len(keep)} outside the scan root, kept as recorded)")
 
     print("\n  [2] Duplicate groups")
     _print_duplicates(lock)
@@ -223,18 +256,21 @@ def cmd_status(args) -> int:
 
 # ── bless ────────────────────────────────────────────────────────────────────
 def cmd_bless(args) -> int:
-    _root, base, _eid = resolve_root(args)
+    root, base, _eid = resolve_root(args)
+    root = _object_folder(args, root)
     lock_path = os.path.join(base, O.LOCKFILE_NAME)
     lock = O.load_lockfile(lock_path)
     objs = lock.get("objects", {})
+    here = _in_folder(objs, root, base)
 
     try:
-        target = _find_object(objs, name=args.name, hash_=args.hash)
+        target = _find_object(here, name=args.name, hash_=args.hash)
     except AmbiguousObjectError as exc:
         print(f"\n  {exc}\n", file=sys.stderr)
         return 1
     if target is None:
-        print(f"\n  no object matching name='{args.name}' hash='{args.hash}'\n", file=sys.stderr)
+        print(f"\n  no object matching name='{args.name}' hash='{args.hash}' below {root}\n"
+              f"  objects there: {', '.join(here) or 'none'} (--dir or --exp names another folder)\n", file=sys.stderr)
         return 1
     tname, trec = target
     thash = trec["hash"]
@@ -264,18 +300,21 @@ def cmd_bless(args) -> int:
 
 # ── trash (safe: move to OS Trash / rename-aside; NEVER rm) ─────────────────────
 def cmd_trash(args) -> int:
-    _root, base, _eid = resolve_root(args)
+    root, base, _eid = resolve_root(args)
+    root = _object_folder(args, root)
     lock_path = os.path.join(base, O.LOCKFILE_NAME)
     lock = O.load_lockfile(lock_path)
     objs = lock.get("objects", {})
+    here = _in_folder(objs, root, base)
 
     try:
-        target = _find_object(objs, name=args.name, hash_=args.hash)
+        target = _find_object(here, name=args.name, hash_=args.hash)
     except AmbiguousObjectError as exc:
         print(f"\n  {exc}\n", file=sys.stderr)
         return 1
     if target is None:
-        print(f"\n  no object matching name='{args.name}' hash='{args.hash}'\n", file=sys.stderr)
+        print(f"\n  no object matching name='{args.name}' hash='{args.hash}' below {root}\n"
+              f"  objects there: {', '.join(here) or 'none'} (--dir or --exp names another folder)\n", file=sys.stderr)
         return 1
     tname, trec = target
     if trec.get("canonical"):

@@ -152,7 +152,7 @@ def test_lines_give_the_exact_commands(tmp_path):
           "earlier_unplaced": 0}
     text = "\n".join(figsync.placement_lines(st, "EXP1", "EXP1 note.md", rendered=True))
     assert "UNPLACED  CD4_positive_by_donor  (embed=TRUE, rendered this run, in no note)" in text
-    assert "STALE     treated_vs_control  (attachment older than the newest render)" in text
+    assert "STALE     treated_vs_control  (attachment not made from the newest render)" in text
     assert 'figtracer figsync place CD4_positive_by_donor --exp EXP1 --note "EXP1 note.md" -y' in text
     assert "figtracer figsync place 'D1 vs D2' --exp EXP1" in text
     assert "figtracer figsync sync --exp EXP1 -y" in text
@@ -180,11 +180,12 @@ def test_a_long_list_is_truncated():
 
 def _fake_r(root, renders):
     """run_workers stand-in: each worker 'renders' its targets and exits 0."""
-    def run_workers(workers, cwd, env, slots, poll=0.5):
+    def run_workers(workers, cwd, env, slots, poll=0.5, stdin=None):
         for w in workers:
             w.started = w.ended = time.time()
             for label in w.targets:
                 _render(root, renders[label], label, time.strftime("%Y-%m-%dT%H:%M:%S"))
+            open(w.done_path, "w").close()
             w.proc = SimpleNamespace(returncode=0)
         return workers
     return run_workers

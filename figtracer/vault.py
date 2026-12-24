@@ -75,8 +75,9 @@ ERROR, WARN = "error", "warn"
 
 
 def _target(raw: str) -> str:
-    """Strip an alias (|), a heading/block ref (#, ^) and surrounding space from a link body."""
-    return raw.split("|")[0].split("#")[0].split("^")[0].strip()
+    """Strip an alias (|, or \\| inside a table cell), a heading/block ref (#, ^) and
+    surrounding space from a link body."""
+    return raw.split("|")[0].rstrip("\\").split("#")[0].split("^")[0].strip()
 
 
 def walk(root: str):
@@ -267,11 +268,11 @@ def _report(findings: list[dict], root: str) -> None:
 
 
 # ── commit ───────────────────────────────────────────────────────────────────
-# Why this exists as a command instead of `git add -A` in sync.py:
+# Why this exists as a command beside the commit in sync.py:
 #
-# `figtracer sync` already commits an experiment's DATA dir, and there `git add -A` is safe —
-# one project, one repo, one agent session. A vault is the opposite shape: ONE repo holding
-# EVERY project, with several agent sessions live in it at once. `git add -A` there stages
+# `figtracer sync` commits the files of one experiment in the repository of its data dir
+# (`sync.commit_paths`). A vault is usually another repository: ONE repo holding EVERY
+# project, with several agent sessions live in it at once. A bare `git add -A` there stages
 # whatever the other sessions have half-written and commits it under your message. That is not
 # hypothetical: a small wikilink fix in one project once swallowed another project's in-flight
 # rewrite, and the commit had to be split apart afterwards.

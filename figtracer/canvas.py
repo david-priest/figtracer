@@ -21,6 +21,8 @@ import os
 import re
 import sys
 
+from figtools.notefile import edit_note
+
 
 def _split_row(s: str) -> list[str]:
     s = re.sub(r"^\s*\|", "", s)
@@ -345,9 +347,17 @@ def layout_main(argv=None) -> int:
     vault = args.vault or find_vault(args.canvas)
     if vault is None:
         raise SystemExit("merge-layout: no .obsidian folder above the canvas; pass --vault")
-    with open(args.canvas, encoding="utf-8") as f:
-        doc = json.load(f)
-    res = layout_canvas(doc, vault, args.heatmap)
+    res = {}
+
+    def layout(text: str) -> str:
+        doc = json.loads(text)
+        res.update(layout_canvas(doc, vault, args.heatmap))
+        return json.dumps(doc, ensure_ascii=False, indent="\t")
+    if args.yes:
+        edit_note(args.canvas, layout)
+    else:
+        with open(args.canvas, encoding="utf-8") as f:
+            layout(f.read())
 
     geo = lambda m: f"{m['x']},{m['y']} {m['width']}x{m['height']}"
     W, H = res["image"]
@@ -357,8 +367,6 @@ def layout_main(argv=None) -> int:
     if res["details"]:
         print(f"  details {geo(res['details'])}")
     if args.yes:
-        with open(args.canvas, "w", encoding="utf-8") as f:
-            json.dump(doc, f, ensure_ascii=False, indent="\t")
         print("  written")
     else:
         print("  dry run: add -y to write the canvas")

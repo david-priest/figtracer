@@ -7,6 +7,8 @@ import json
 import os
 from datetime import datetime
 
+from figtools.notefile import edit_note
+
 from . import config
 
 _STATUS_ORDER = ["planning", "staining", "acquired", "analysing", "done", "blocked"]
@@ -69,8 +71,7 @@ def _table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def rebuild(project: str, cfg: dict | None = None, stamp: str | None = None) -> dict:
-    p = config.project(project, cfg)
+def _page(project: str, p: dict, stamp: str | None) -> tuple[str, dict]:
     rows = _collect(p)
     by_status = {s: sum(1 for r in rows if r.get("status") == s) for s in _STATUS_ORDER}
     active = [r for r in rows if r.get("status") not in ("done", "blocked")]
@@ -97,15 +98,25 @@ def rebuild(project: str, cfg: dict | None = None, stamp: str | None = None) -> 
         "  ".join(p.get("related", [])) or "_none_",
         "",
     ]
+    return "\n".join(body), {"n_experiments": len(rows), "active": len(active)}
+
+
+def rebuild(project: str, cfg: dict | None = None, stamp: str | None = None) -> dict:
+    p = config.project(project, cfg)
     if not p.get("dashboard"):
         # A project without a dashboard (the demo's registry, a copy of it) has nothing to
         # write; `figtracer new` calls this after every scaffold and must not fail on it.
-        return {"dashboard": None, "n_experiments": len(rows), "active": len(active)}
+        return {"dashboard": None, **_page(project, p, stamp)[1]}
     dash_path = os.path.join(p["_vault_root"], p["dashboard"])
     os.makedirs(os.path.dirname(dash_path), exist_ok=True)
-    with open(dash_path, "w") as fh:
-        fh.write("\n".join(body))
-    return {"dashboard": dash_path, "n_experiments": len(rows), "active": len(active)}
+    counts = {}
+
+    def write(_: str) -> str:            # the notes are read while the dashboard is locked
+        text, now = _page(project, p, stamp)
+        counts.update(now)
+        return text
+    edit_note(dash_path, write, create=True)
+    return {"dashboard": dash_path, **counts}
 
 
 def run(args) -> int:

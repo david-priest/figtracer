@@ -103,7 +103,9 @@ def register_figure(
     stamp = now.strftime("%Y-%m-%d_%H.%M.%S")
     filename = f"{stamp}_{title}.{fmt}"
     destination = os.path.join(folder, filename)
-    shutil.copy2(source, destination)
+    # Not copy2: the copy is a new render, and with its source's older time `figsync` would take
+    # an attachment made from the figure it replaces for current when that has no record.
+    shutil.copy(source, destination)
 
     output_repo = _repo_root(output_root)
     source_repo = _repo_root(source)

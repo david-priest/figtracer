@@ -57,6 +57,119 @@ def test_keeps_log_when_asked():
     assert "internal scratch note" in out
 
 
+@pytest.mark.parametrize("line", ["## Log fold change, treated vs control", "### Log-normalised counts",
+                                  "```r\n# Log transform the counts\nx <- log(y)\n```"])
+def test_only_a_heading_that_is_the_word_log_cuts_the_note(line):
+    """Any heading that began with the word, and an R comment, ended the note without a message."""
+    out = export.strip_for_collaborator(f"# EXP01\n\n{line}\n\n## 4. Conclusions\n\nTreated > control.\n\n# Log\n\nprivate\n")
+    assert line in out and "Treated > control." in out
+    assert "private" not in out
+
+
+@pytest.mark.parametrize("line", ["# Log", "## 7. Log", "## **Log**", "# log (2026)", "# Log %% mine %%", "# Log ^log"])
+def test_the_log_heading_as_it_is_written(line):
+    out = export.strip_for_collaborator(f"# EXP01\n\n```r\nx <- 1\n\n{line}\n\nprivate\n")
+    assert "private" not in out and "x <- 1" in out         # the block above it never closes
+
+
+@pytest.mark.parametrize("line", ["# Log — December 2026", "# Log: 2026-12-01 to 12-20", "# Log entries", "# Log / notes",
+                                  "# Log #todo", "# Log 日誌", "## 7. Log of changes"])
+def test_a_longer_log_heading_cuts_the_note(line):
+    """`Log\\b.*` cut all of these; read as the bare word only, the Log would go into the PDF."""
+    out = export.strip_for_collaborator(f"# EXP01\n\nResults\n\n{line}\n\nprivate\n")
+    assert "Results" in out and "private" not in out
+
+
+@pytest.mark.parametrize("opening", ["> ```r\n> x <- 1\n", "> [!note]\n> ```\n> x <- 1\n", "- ```r\n  x <- 1\n", "1. a\n2. ```\n   x\n"])
+def test_a_code_block_left_open_in_a_quote_or_list_ends_with_it(opening):
+    """The next block's fence closed it, so the Log heading between them read as code and the Log was exported."""
+    out = export.strip_for_collaborator(f"# EXP01\n\n{opening}\nText.\n\n# Log\n\nprivate\n\n```r\ny <- 2\n```\n\nprivate too\n")
+    assert "Text." in out and "private" not in out
+
+
+def test_a_log_heading_inside_a_code_block_is_refused():
+    """The block above the Log was never closed, and Markdown reads the Log as code up to the next fence."""
+    md = "# EXP01\n\n```r\nx <- 1\n\n# Log\n\nprivate\n\n```r\ny <- 2\n```\n"
+    with pytest.raises(ValueError, match="inside a code block"):
+        export.strip_for_collaborator(md)
+    assert "private" in export.strip_for_collaborator(md, drop_log=False)
+
+
+def test_a_closed_code_block_in_a_quote_or_list_is_left_alone():
+    md = "# EXP01\n\n> ```r\n> # Log the counts\n> x %% 2 %% 1\n> ```\n\n- ```r\n  # Log\n  y\n  ```\n\nEnd.\n"
+    assert export.strip_for_collaborator(md) == md
+
+
+def test_comments_are_dropped_outside_code():
+    """Obsidian does not show %% text %%, so remarks are kept there; the PDF printed them."""
+    out = export.strip_for_collaborator(
+        "# EXP01\n\nTreated %% PRIVATE1 %% rose, `x %% 2` and `<!-- a -->` stay.\n\n"
+        "%%\nPRIVATE2\n\n```r\nPRIVATE3\n```\n%%\n\n<!-- PRIVATE4\n\n# Log -->\n\n"
+        "- ```r\n  odd <- n %% 2; m <- n %% 3   # <!-- kept -->\n  ```\n\n> %% PRIVATE5\n> PRIVATE6 %%\n\nEnd.\n")
+    assert "PRIVATE" not in out
+    for kept in ("Treated  rose", "`x %% 2` and `<!-- a -->` stay.",
+                 "odd <- n %% 2; m <- n %% 3   # <!-- kept -->", "End."):
+        assert kept in out
+
+
+@pytest.mark.parametrize("text", [
+    "Treated rose. %% private\n\nprivate too %% End.",             # a comment over a blank line
+    "- i %% 2 is odd\n- treated\n- j %% 3 is not",                 # code that is not marked as code
+    "Text.\n\n    odd <- n %% 2; m <- n %% 3", "Text.\n\n\t<!-- private -->"])
+def test_what_may_be_code_or_a_comment_is_refused(text):
+    """Read as text, the first would put a remark into the PDF; read as comments, the others would lose code."""
+    with pytest.raises(ValueError, match="in its paragraph|indented like code"):
+        export.strip_for_collaborator(f"# EXP01\n\n{text}\n")
+
+
+def test_a_comment_in_a_wrapped_line_or_a_nested_list_is_dropped():
+    out = export.strip_for_collaborator("Treated %% private\nprivate %% rose.\n\n- a\n\n    - b %% private %% c\n")
+    assert out == "Treated  rose.\n\n- a\n\n    - b  c\n"
+
+
+@pytest.mark.parametrize("opening", ["%% private", "Treated <!-- private"])
+def test_a_comment_that_never_closes_is_refused(opening):
+    with pytest.raises(ValueError, match="never closes"):
+        export.strip_for_collaborator(f"# EXP01\n\n{opening}\n\nprivate too\n")
+    assert "private" not in export.strip_for_collaborator(f"# EXP01\n\n# Log\n\n{opening}\n")
+
+
+@pytest.fixture
+def exp01(tmp_path, monkeypatch):
+    """An experiment with a hub, a per-lineage note, a run record and a plan."""
+    folder = tmp_path / "vault" / "Experiments" / "EXP01"
+    folder.mkdir(parents=True)
+    for name, role, text in (("EXP01", "hub", "Results\n\n## Log fold change\n\n```r\n# Log of the counts\n```"),
+                             ("EXP01 — B cells", "", "Lineage\n\n## 3. Log (dated)\n\nprivate"),
+                             ("EXP01 — run record", "run", "Bench"), ("EXP01 — next", "Planning", "Plan")):
+        (folder / f"{name}.md").write_text(
+            f"---\nexperiment_id: EXP01\nrole: {role}\n---\n\n# {name}\n\n{text}\n", encoding="utf-8")
+    cfg = {"vault_root": str(tmp_path / "vault"), "projects": {"DEMO": {"vault_dir": "Experiments"}}}
+    monkeypatch.setattr(export.lkconfig, "load", lambda: cfg)
+    rendered = []
+    monkeypatch.setattr(export, "render_pdf", lambda md, *_a: rendered.append(md))
+    return rendered
+
+
+def test_the_run_record_and_plans_are_left_out(exp01, capsys):
+    """Every note with the experiment's id was merged into the PDF, the bench record included."""
+    assert export.main(["--exp", "EXP01", "-y"]) == 0
+    assert "Results" in exp01[0] and "Lineage" in exp01[0]
+    assert "Bench" not in exp01[0] and "Plan" not in exp01[0]
+    said = capsys.readouterr().out
+    assert "left out   : EXP01 — run record.md (role: run" in said
+    assert "left out   : EXP01 — next.md (role: planning" in said
+    assert "kept       : 'Log fold change' and what follows, in EXP01.md" in said
+    assert "cut        : '3. Log (dated)' and what follows, in EXP01 — B cells.md" in said
+    assert "Log of the counts" in exp01[0] and "Log of the counts" not in said      # code is not a heading
+
+
+def test_include_internal_exports_them(exp01, capsys):
+    assert export.main(["--exp", "EXP01", "-y", "--include-internal"]) == 0
+    assert "Bench" in exp01[0] and "Plan" in exp01[0]
+    assert "left out" not in capsys.readouterr().out
+
+
 def test_image_embed_becomes_standard_link():
     out = export.strip_for_collaborator(NOTE)
     assert "![](attachments/ABC-1_heatmap.png)" in out

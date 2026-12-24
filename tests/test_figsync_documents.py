@@ -6,7 +6,7 @@ import os
 
 from figtracer import embeds, figrun, figsync, manifest, ooxml
 from tests.ooxml_fixtures import _png, _pptx
-from tests.test_deck import NEW, OLD, _exp, _png_margin, _status_deck
+from tests.test_deck import NEW, OLD, _exp, _line, _png_margin, _status_deck
 
 
 def _recorded(root, title="status"):
@@ -78,6 +78,44 @@ def test_materialize_documents_refreshes_stale_pictures_in_place_and_rerecords(t
     assert ooxml.core_properties(path)["description"].startswith("Synced ")
     again = figsync.materialize_documents(figsync.resolve_documents(str(root)), look, "EXP", outputs, execute=True)
     assert again["current"] == ["status"] and again["synced"] == []
+
+
+def test_a_sync_keeps_the_mark_of_a_deck_edited_by_hand(tmp_path):
+    """The sync recorded the new hash, hand edits included, and the next build took the deck
+    for its own and wrote over it."""
+    root = _exp(tmp_path)
+    path, outputs = _recorded(root)
+    look = lambda exp: figsync.vault_resolver("EXP", str(root))(exp)           # reads the MANIFEST each time
+    ooxml.set_core_properties(path, description="a hand edit")
+    v2 = str(root / "deck" / "status v2.pptx")
+    assert embeds.target(path, outputs, "status")[0] == v2
+    for day in ("03", "04"):                        # the second sync finds the first one's record
+        res = figsync.materialize_documents(figsync.resolve_documents(str(root)), look, "EXP", outputs, execute=True)
+        assert [t for t, _ in res["synced"]] == ["status"]
+        out, why = embeds.target(path, outputs, "status")
+        assert out == v2 and why.startswith("status.pptx is edited by hand before its last sync")
+        assert embeds.file_status(embeds.latest(outputs, "status")) == "EDITED SINCE RECORD"
+        rel = f"2026-01-02_EXP/2026-01-{day}_10.00.00_UMAP_merged.png"
+        (root / "outputs" / rel).write_bytes(_png(8, 8))
+        _line(outputs, fig=os.path.basename(rel), rel_path=rel, title="UMAP_merged", fig_format="png",
+              saved_at=f"2026-01-{day}T10:00:00")
+    embeds.record(path, outputs=outputs, title="status", scope="EXP")          # `deck record`, or a build
+    assert embeds.target(path, outputs, "status") == (path, None)
+
+
+def test_a_sync_does_not_mark_a_deck_nobody_edited_or_a_word_document(tmp_path):
+    from tests.ooxml_fixtures import _paper
+    root = _exp(tmp_path)
+    path, outputs = _recorded(root)
+    (root / "manuscript").mkdir()
+    paper = _paper(root / "manuscript")
+    name, descr = ooxml.make_tag("EXP", "UMAP_merged", {"rel_path": OLD})
+    embeds.record(paper, outputs=outputs, title="manuscript", scope="EXP")
+    ooxml.tag_picture(paper, 1, name, descr)                                   # changed since its record
+    look = figsync.vault_resolver("EXP", str(root))
+    figsync.materialize_documents(figsync.resolve_documents(str(root)), look, "EXP", outputs, execute=True)
+    assert embeds.target(path, outputs, "status") == (path, None)
+    assert embeds.file_status(embeds.latest(outputs, "manuscript")) == "ok"
 
 
 def test_materialize_documents_copies_a_word_document_first_and_a_deck_never(tmp_path):

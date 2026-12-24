@@ -661,6 +661,53 @@ def test_the_footer_under_a_truncated_placed_table_is_not_scanned(tmp_path):
     assert findings == []
 
 
+# --- a number written with an exponent is one number --------------------------------
+
+def test_an_exponent_is_part_of_the_number(tmp_path):
+    def tokens(body):
+        return [t for _, t, _, _ in notecheck.note_numbers(_note(tmp_path, body))]
+
+    for text in ("3.2e-16", "3.2 × 10^-16", "3.2×10⁻¹⁶", "3.2 x 10^−16", "3.2 × 10-16", "3.2 × 10−16"):
+        assert [notecheck.to_float(t) for t in tokens(f"p = {text}.")] == [3.2e-16], text
+    assert tokens("p=1e-4 and 5 × 10^6 of 1.5e+06, 1,234 x 10³") == ["1e-4", "5e+6", "1.5e+06", "1,234e+3"]
+    # not powers of ten: a range, a dimension, a clone name, a product
+    assert tokens("3 x 10-15 min, 2 × 10 wells, clone 2E7 or 2E7, 3 x 100") == ["3", "10", "15", "2", "10", "3", "100"]
+
+
+def test_a_p_value_is_checked_at_its_mantissa_and_not_at_its_exponent(tmp_path):
+    out, logp = _exp(tmp_path, {"tests.csv": "term,p\nB1,4.4781e-05\n"},
+                     log="# ── Session log 2026-01-01 10:00:00 ── #\n── [test] ──\np.value = 3.2417e-16, n = 1.5e+06\n")
+    corpus = notecheck.build_corpus(out, logp)
+    findings, _ = check(tmp_path, "p = 3.2e-16, 3.24 × 10⁻¹⁶ or 3e-16; B1 4.48e-05; 1,500,000 cells.", corpus)
+    assert findings == []
+    findings, _ = check(tmp_path, "p = 8.9e-16, 3.25e-16 or 3.2e-15; B1 4.5e-06; 16 wells, 5 or 6 each.", corpus)
+    assert [f["value"] for f in findings] == ["8.9e-16", "3.25e-16", "3.2e-15", "4.5e-06", "16", "5", "6"]
+
+
+def test_a_power_of_ten_is_not_sourced_by_a_value_half_its_size(tmp_path):
+    """Half a unit of the last digit is allowed on both sides, which below 1e6 reaches down to 5e5."""
+    log = "# ── Session log 2026-01-01 10:00:00 ── #\n── [test] ──\nn = 512000, k = 963000000, p = 5.2e-17, q = 9.97e-06, r = -1.2e-08\n"
+    corpus = notecheck.build_corpus(*_exp(tmp_path, {}, log=log))
+    assert check(tmp_path, "1 × 10⁹ cells, q = 1.0e-05, r = -1e-08.", corpus)[0] == []
+    findings, _ = check(tmp_path, "1 × 10⁶ cells, p = 1e-16, q = 1.00e-05, r = 1e-08.", corpus)
+    assert [f["value"] for f in findings] == ["1e+6", "1e-16", "1.00e-05", "1e-08"]
+
+
+def test_a_count_a_ledger_writes_as_3e6_sources_the_power_of_ten(tmp_path):
+    out, logp = _exp(tmp_path, {})
+    (tmp_path / "protocol.yaml").write_text("cells_per_tube: 3e6\nstained: 1.5e6\nclone: 2E7\n")
+    findings, _ = check(tmp_path, "3 × 10⁶ cells and 1,500,000 stained; not 2 × 10⁷.", notecheck.build_corpus(out, logp))
+    assert [f["value"] for f in findings] == ["2e+7"]
+
+
+def test_a_superseded_p_value_is_stale(tmp_path):
+    log = ("# ── Session log 2026-01-01 10:00:00 ── #\n── [test] ──\np-value = 3.2e-16\n"
+           "# ── Session log 2026-02-02 11:00:00 ── #\n── [test] ──\np-value = 8.9e-12\n")
+    out, logp = _exp(tmp_path, {}, log=log)
+    findings, _ = check(tmp_path, "p = 3.2 × 10^-16.", notecheck.build_corpus(out, logp))
+    assert [(f["check"], f["value"]) for f in findings] == [("stale-number", "3.2e-16")]
+
+
 # --- the corpus is current PER CHUNK, not per run ---------------------------------
 
 FULL = ("# ── Session log 2026-01-01 10:00:00 ── #\n"

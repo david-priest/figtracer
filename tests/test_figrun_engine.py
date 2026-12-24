@@ -497,6 +497,35 @@ def test_two_workers_render_their_targets_and_log_one_run(r_engine, tmp_path, mo
     assert {"setup-writer", "setup-log", "load-values"} <= set(records["prerequisite_seconds"])
     assert records["start_seconds"] > 0 and records["start_seconds"] != 1.0
 
+@pytest.mark.parametrize("ending", ['quit(save = "no")',
+                                    'options(error = traceback)\nstop("example failure")'],
+                         ids=["quit", "options-error"])
+def test_a_run_r_ends_early_with_status_0_is_never_verified(r_engine, tmp_path, monkeypatch,
+                                                            capsys, ending):
+    """The figure saved before the chunk ended the run was verified and figrun returned 0,
+    with the later target never started."""
+    root = tmp_path / "EXP"
+    (root / "analysis").mkdir(parents=True)
+    qmd = root / "analysis" / "EXP.qmd"
+    qmd.write_text(_notebook(
+        WRITER, VALUES,
+        _chunk("fig-one", _plot("values", "batch") + f'\nf2(p, title = "synthetic_one")\n{ending}'),
+        _chunk("fig-two", _plot("rev(values)", "batch") + '\nf2(p, title = "synthetic_two")'),
+    ), encoding="utf-8")
+    monkeypatch.setenv("FIGRUN_SCRATCH", str(tmp_path / "scratch"))
+    monkeypatch.setattr(figrun, "figrun_config", lambda: {"runner": "Rscript"})
+    monkeypatch.setattr(figrun, "_exp", lambda args: ("EXP", str(qmd), str(root)))
+    monkeypatch.setattr(figrun, "finish_typography", lambda *a: 0)
+    args = SimpleNamespace(labels=["fig-one", "fig-two"], exp="EXP", awaiting=False,
+                           changed=False, allow_expensive=False, dry_run=False, explain=False,
+                           list=False, title=None, why=None, jobs="1")
+    rc = figrun.run(args)
+    cap = capsys.readouterr()
+    assert [r["title"] for r in _records(str(root))] == ["synthetic_one"], cap.out
+    assert rc == 1, cap.out
+    assert "R exited 0 before the end of the run" in cap.err and "verified" not in cap.out
+
+
 # source() puts a script's functions into globalenv without an assignment in the chunk.
 # A chunk calling one of them read a symbol no chunk wrote, so the chunk that sourced
 # the script was left out of the plan; notebooks sourced their helpers again in every

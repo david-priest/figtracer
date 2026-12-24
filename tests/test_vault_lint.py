@@ -36,6 +36,14 @@ def test_broken_link_and_embed(tmp_path):
     assert {f["target"] for f in by["broken-embed"]} == {"missing.png"}
 
 
+def test_escaped_alias_in_a_table_cell_resolves(tmp_path):
+    """Inside a table a link's alias pipe is written \\| (figsync's provenance tables do this)."""
+    root = _vault(tmp_path)
+    (root / "Proj" / "index.md").write_text(
+        "| note |\n| --- |\n| [[Proj/Experiments/EXP1 a-run/EXP1\\|EXP1]] |\n", encoding="utf-8")
+    assert "broken-link" not in _by_check(vault.lint(str(root)))
+
+
 def test_partial_path_link_is_flagged_with_a_hint(tmp_path):
     """The failure mode that motivated this check: a link written as a partial path resolves to
     nothing in Obsidian, which needs a note name or a FULL vault-relative path."""

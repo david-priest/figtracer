@@ -27,8 +27,9 @@ Design notes:
   manifest entry AND actually placed in a note are materialized (no orphan PNGs).
 - **--committed-only** resolves "latest" to the newest *git-committed* render
   (via MANIFEST `git_commit`), so a synced note points at a reproducible figure.
-- **drift** reports the two failure modes that rot quietly: note embeds that match
-  no f2 title (rename/standardise needed) and embed=TRUE figures placed nowhere.
+- **drift** reports the failure modes that rot quietly: note embeds that match
+  no f2 title (rename/standardise needed), embed=TRUE figures placed nowhere, and
+  placed figures whose chunk or title is no longer in the notebook.
 - **register** is the door for a figure with no f2 call behind it — a schematic, an
   instrument screenshot, a collaborator's panel. The copy+MANIFEST work is
   `figtools.register.register_figure` (standalone, reusable); this wrapper adds the
@@ -47,17 +48,22 @@ Design notes:
 from __future__ import annotations
 
 import argparse
+import functools
 import glob
 import json
 import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
+import tempfile
+import zlib
 from datetime import datetime
 
 from figtools import links as _links
+from figtools.notefile import edit_note
 from labkit import config as lkconfig
 from figtracer import manifest as _manifest
 from figtracer.sync import resolve
@@ -305,6 +311,7 @@ def materialize_documents(documents: dict, resolver, eid: str, outputs: str, exe
         done = []
         if execute:
             backup = backup_docx and _manifest.kind(e) == _manifest.DOCUMENT
+            edited = embeds.edited_deck(e)        # before the first write moves the hash
             for r in stale:
                 try:
                     rep = embeds.refresh_picture(e["_path"], r["picture"], r["entry"], dpi=dpi,
@@ -321,7 +328,7 @@ def materialize_documents(documents: dict, resolver, eid: str, outputs: str, exe
                 done.append((r["where"], r["title"]))
             if done:
                 embeds.record(e["_path"], outputs=outputs, title=t, scope=eid, generator=e.get("generator"),
-                              tool="figtracer.figsync", verb="Synced")
+                              tool="figtracer.figsync", verb="Synced", hand_edited=edited)
         else:
             done = [(r["where"], r["title"]) for r in stale]
         out["synced"].append((t, done))
@@ -408,13 +415,11 @@ def materialize_tables(tables: dict, eid: str, notes: list[str], execute: bool =
             if os.path.basename(n) not in ref[t]:
                 continue
             with open(n, encoding="utf-8") as f:
-                text = f.read()
-            new, changed = _upsert_table(text, eid, t, body)
+                _, changed = _upsert_table(f.read(), eid, t, body)
             if changed:
                 changed_any = True
                 if execute:
-                    with open(n, "w", encoding="utf-8") as f:
-                        f.write(new)
+                    edit_note(n, lambda text: _upsert_table(text, eid, t, body)[0])
         (synced if changed_any else current).append(t)
     unplaced = sorted(t for t, e in tables.items() if _manifest.embedded(e) and t not in ref)
     return {"synced": synced, "current": current, "missing": missing, "unplaced": unplaced}
@@ -562,6 +567,107 @@ def _qmd_embed_titles(qmd: str | None, kind: str = "figure") -> set:
     return titles
 
 
+_STRING = re.compile(r"""("|')((?:(?!\1).)*)\1""", re.DOTALL)
+_NO_TITLE = re.compile(r"(?i)[-+]?[\d.]+L?|true|false|t|f|null|none|na")       # a width, a height or a switch
+
+
+def _own_args(call: str) -> list[tuple[str, str]]:
+    """(name or "", value) of the arguments of a saver call itself, not of the calls inside it: `labs(title = )` in
+    the plot is not the saver's title."""
+    body, parts, depth, start, quote = call[call.index("(") + 1:-1], [], 0, 0, None
+    for i, c in enumerate(body):
+        if quote:
+            quote = None if c == quote and body[i - 1] != "\\" else quote
+        elif c in "\"'":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and not depth:
+            parts.append(body[start:i])
+            start = i + 1
+    named = [re.fullmatch(r"\s*([\w.]+)\s*=(?!=)\s*(.*?)\s*", a, re.DOTALL) for a in [*parts, body[start:]]]
+    return [(m[1], m[2]) if m else ("", a.strip()) for m, a in zip(named, [*parts, body[start:]]) if a.strip()]
+
+
+def _saver_title(call: str) -> str | None:
+    """The title written in a saver call, "" where there is none and the saver takes the chunk label, or None where it
+    is built at run time or cannot be told."""
+    args = _own_args(call)
+    own = [v for k, v in args if k == "title"] or [v for i, (k, v) in enumerate(args)
+                                                   if not k and (i or _STRING.fullmatch(v)) and not _NO_TITLE.fullmatch(v)]
+    if not own or _NO_TITLE.fullmatch(own[0]):
+        return ""
+    m = _STRING.fullmatch(own[0])
+    return m[2] if m and len(own) == 1 else None
+
+
+def _chunk_check(qmd: str | None):
+    """A function (MANIFEST entry, kind) -> why no chunk saves that title now, or None.
+
+    MANIFEST is append-only, so the last render of a title outlives its chunk. When the chunk
+    is deleted, switched off or given another title, the note keeps showing a figure that
+    nothing can draw again, and drift called it ok. The title is looked for in every notebook
+    of the analysis folder (at project scope, of the folder the entry names), so a chunk that
+    was moved or relabelled is not reported.
+
+    None also where it cannot be known: the entry names no chunk (an interactive save, a
+    registered file), it was saved by a script or a Jupyter notebook, there is no notebook to
+    read, or the chunk is still there and builds a title at run time or saves through a helper."""
+    from figtracer import figrun
+    analysis = os.path.dirname(qmd) if qmd and os.path.isfile(qmd) else None
+    chunks = functools.lru_cache(maxsize=None)(figrun.parse_chunks)
+
+    def calls(path, ch, kind):
+        fc, where = figrun.config_for(path)
+        names = figrun.savers(fc, ch.language, where)[1 if kind == "table" else 0]
+        return [_saver_title(c) for n in names for c in _f2_calls(ch.code, n)]
+
+    @functools.lru_cache(maxsize=None)
+    def live(path, kind):
+        """What the chunks that are on hold: titles, the start of each title built at run time, code."""
+        titles, built, code = set(), set(), []
+        for c in chunks(path):
+            if not c.eval_off:
+                static = figrun.chunk_titles(c, static_only=True, kind=kind)
+                titles |= static
+                built |= figrun.chunk_titles(c, kind=kind) - static
+                code.append(c.code)
+                if not all(calls(path, c, kind)):       # its title is its label, or may be
+                    titles.add(c.label)
+        return titles, built, "\n".join(code)
+
+    def saves(path, title, kind):
+        titles, built, code = live(path, kind)
+        return (title in titles or any(title.startswith(t) for t in built)
+                or re.search(rf"""["']{re.escape(title)}["']""", code) is not None)
+
+    def check(e, kind="figure"):
+        label, source = e.get("chunk_label"), e.get("qmd_path")
+        if not label or not source or not source.lower().endswith((".qmd", ".rmd")):
+            return None
+        folder, name = analysis or os.path.dirname(source), os.path.basename(source)
+        here = [os.path.join(folder, name)] if folder else []
+        own = next((p for p in [*here, source] if os.path.isfile(p)), None)
+        books = sorted(glob.glob(os.path.join(glob.escape(folder), "*.qmd"))) if folder else []
+        if own and own not in books:
+            books.append(own)
+        if not books or any(saves(p, e["title"], kind) for p in books):
+            return None
+        path, ch = next(((p, c) for p in ([own] if own else books) for c in chunks(p) if c.label == label),
+                        (None, None))
+        if ch is None:
+            return f"{label}, not in {name} now" if own else f"{label} of {name}, not in the analysis folder now"
+        if ch.eval_off:
+            return f"{label}, eval: false now"
+        now = calls(path, ch, kind)
+        if now and None not in now:
+            return f"{label}, which does not write this title now"
+        return None
+    return check
+
+
 def _note_embeds(eid: str, notes: list[str]) -> dict:
     # recognise the figure in ANY embed style (Obsidian wikilink, markdown, or html img),
     # so a vault stays fully tracked whichever style figures were placed in
@@ -605,10 +711,10 @@ def _split_unplaced(figs: dict, ref: dict) -> tuple[list, list]:
 def cmd_drift(figs: dict, eid: str, notes: list[str], qmd_titles: set,
               attach: str | None = None, show_all: bool = False,
               tables: dict | None = None, documents: dict | None = None,
-              resolver=None, qmd_tables: set | None = None) -> None:
+              resolver=None, qmd_tables: set | None = None, chunk_check=None) -> None:
     ref = _note_embeds(eid, notes)
     titles = set(figs)
-    awaiting = orphan = not_mat = stale = 0
+    awaiting = orphan = not_mat = stale = no_chunk = 0
     print("== note embeds -> figure ==")
     for slug in sorted(ref):
         where = ", ".join(sorted(set(ref[slug])))
@@ -621,15 +727,18 @@ def cmd_drift(figs: dict, eid: str, notes: list[str], qmd_titles: set,
                 # or rasterization failed. Must NOT read "ok".
                 tag = "NOT MATERIALISED (run figsync sync)"
                 not_mat += 1
-            elif png is not None and not _is_current(png, figs[slug]["_path"]):
-                # The PNG exists but predates the newest render. This used to read "ok":
+            elif png is not None and not _is_current(png, figs[slug]):
+                # The PNG exists but was not made from the newest render. This used to read "ok":
                 # after a re-run the note and the merge canvas showed a clustering one
                 # run out of date while drift said every figure was in sync — the one
                 # command whose job is to say so, saying yes while they were behind.
                 # `_is_current` is the same test `sync` uses to decide what to rewrite.
-                tag = (f"STALE (attachment older than the newest render, "
+                tag = (f"STALE (attachment not made from the newest render, "
                        f"{figs[slug].get('saved_at', '')[:16]} — run figsync sync)")
                 stale += 1
+            elif chunk_check and (why := chunk_check(figs[slug])):
+                tag = f"NO CHUNK (last saved by {why})"
+                no_chunk += 1
             else:
                 tag = "ok"
         elif slug in qmd_titles:
@@ -657,7 +766,10 @@ def cmd_drift(figs: dict, eid: str, notes: list[str], qmd_titles: set,
                 body = _table_body(e["_path"])
                 fresh = all(_upsert_table(open(n, encoding="utf-8").read(), eid, t, body)[1] is False
                             for n in notes if os.path.basename(n) in tref[t])
-                if fresh:
+                if fresh and chunk_check and (why := chunk_check(e, "table")):
+                    tag = f"NO CHUNK (last saved by {why})"
+                    no_chunk += 1
+                elif fresh:
                     tag = "ok"
                 else:
                     tag = "STALE TABLE (block differs from the current CSV — run figsync sync)"
@@ -708,7 +820,8 @@ def cmd_drift(figs: dict, eid: str, notes: list[str], qmd_titles: set,
             if documents else "")
     print(f"\nsummary: {len(ref)} embeds — {stale} STALE (run sync), {awaiting} awaiting re-run, "
           f"{not_mat} not materialised (run sync), "
-          f"{orphan} orphaned (no registered source), {len(unplaced)} unplaced{gone}{docs}")
+          f"{orphan} orphaned (no registered source), {no_chunk} with no chunk now, "
+          f"{len(unplaced)} unplaced{gone}{docs}")
 
 
 # ── note placement: the check figrun and `figtracer sync` end with ──────────────
@@ -744,7 +857,7 @@ def placement_status(figs: dict, eid: str, notes: list[str], attach: str,
         png = os.path.join(attach, _attachment_name(eid, slug, "note"))
         if not os.path.exists(png):
             not_mat.append(slug)
-        elif not _is_current(png, e["_path"]):
+        elif not _is_current(png, e):
             stale.append(slug)
     tables = tables or {}
     tref = _note_tables(eid, notes) if tables else {}
@@ -797,7 +910,7 @@ def placement_lines(status: dict, eid: str, note: str, rendered: bool = False) -
     rows = ([("UNPLACED", t, "embed=TRUE, rendered" + (" this run" if rendered else "")
               + ", in no note") for t in status["unplaced"]]
             + [("UNPLACED TABLE", t, "embed=TRUE, in no note") for t in status["unplaced_tables"]]
-            + [("STALE", t, "attachment older than the newest render") for t in status["stale"]]
+            + [("STALE", t, "attachment not made from the newest render") for t in status["stale"]]
             + [("STALE TABLE", t, "block differs from the current CSV") for t in status["stale_tables"]]
             + [("NOT MATERIALISED", t, "placed, no attachment yet") for t in status["not_materialised"]])
     width = max(len(r[0]) for r in rows)
@@ -859,12 +972,90 @@ def _rasterize(src: str, dst: str, dpi: int = 300) -> None:
     rasterise.rasterise_pdf(src, dst, dpi=dpi)
 
 
+# An attachment carries the render it was made from, in a text chunk straight after the PNG's
+# header (33 bytes), so that the two cannot be separated. The fields are a deck picture's.
+_PNG_HEADER, _PNG_END = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", b"IEND\xaeB`\x82"
+_SOURCE_KEY = b"figtracer\0"
+
+
+def _source_of(e: dict) -> dict:
+    return {"rel_path": e.get("rel_path") or e.get("fig"), "saved_at": e.get("saved_at")}
+
+
+def _read_source(attachment: str) -> dict | None:
+    """The record in an attachment, or None for one written before attachments had it."""
+    with open(attachment, "rb") as f:
+        f.seek(33)
+        head = f.read(8)
+        body = f.read(int.from_bytes(head[:4], "big")) if head[4:] == b"tEXt" else b""
+    return json.loads(body[len(_SOURCE_KEY):]) if body.startswith(_SOURCE_KEY) else None
+
+
+def _write_attachment(e: dict, dst: str, dpi: int) -> None:
+    """Rasterise a render, add its record and put it at `dst` in one step: a sync that is
+    stopped or fails part way leaves the old attachment. A `.png` render that is not a PNG
+    inside is copied as it is, without a record."""
+    with tempfile.TemporaryDirectory(prefix="figtracer-attachment-") as folder:
+        out = os.path.join(folder, "render.png")
+        _rasterize(e["_path"], out, dpi)
+        with open(out, "rb") as f:
+            png = f.read()
+    is_png = png.startswith(_PNG_HEADER)
+    if not png or (is_png and _PNG_END not in png):
+        raise ValueError("the rasterised picture is cut short")
+    if is_png:
+        chunk = b"tEXt" + _SOURCE_KEY + json.dumps({**_source_of(e), "dpi": dpi}).encode()
+        png = (png[:33] + struct.pack(">I", len(chunk) - 4) + chunk
+               + struct.pack(">I", zlib.crc32(chunk)) + png[33:])
+    tmp = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(png)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _note_linker(note_dir: str, notes: list[str] | None):
+    """A function turning a note basename from `ref`/`tref` into a wikilink.
+
+    Obsidian resolves `[[<stem>]]` by filename across the whole vault, so where two notes
+    share a filename a bare link can open the wrong one. Such a note is linked by its
+    vault-relative path, with the stem as display text; `\\|` because the link sits in a
+    table cell. Every other note keeps its bare link. Bare links throughout when the note
+    paths are not given or no `.obsidian/` folder sits above `note_dir`."""
+    from figtracer import vault as _vault
+    from figtracer.canvas import find_vault
+    paths = {os.path.basename(n): n for n in notes or []}
+    root = find_vault(os.path.join(note_dir, "_")) if paths else None
+    dupes: set[str] = set()
+    if root:
+        seen: set[str] = set()
+        for p in _vault.walk(root):
+            name = os.path.basename(p)
+            if name.endswith(".md"):
+                (dupes if name in seen else seen).add(name)
+
+    def link(name: str) -> str:
+        stem = os.path.splitext(name)[0]
+        if name in dupes and name in paths:
+            rel = os.path.splitext(os.path.relpath(paths[name], root))[0].replace(os.sep, "/")
+            return f"[[{rel}\\|{stem}]]"
+        return f"[[{stem}]]"
+    return link
+
+
 def _write_provenance(eid: str, note_dir: str, mat: dict, ref: dict | None = None,
                       tables: dict | None = None, tref: dict | None = None,
-                      documents: dict | None = None, doc_refs: dict | None = None) -> str:
+                      documents: dict | None = None, doc_refs: dict | None = None,
+                      notes: list[str] | None = None) -> str:
     ref = ref or {}
     tables, tref = tables or {}, tref or {}
     documents, doc_refs = documents or {}, doc_refs or {}
+    link = _note_linker(note_dir, notes)
     out = os.path.join(note_dir, f"{eid} — Figure provenance (auto).md")
     # `title:` so Obsidian front-matter-title plugins show a readable name in the explorer
     # instead of the raw filename. Deliberately NO `experiment_id` — that key is what marks a
@@ -879,7 +1070,7 @@ def _write_provenance(eid: str, note_dir: str, mat: dict, ref: dict | None = Non
              "| --- | --- | --- | --- | --- | --- | --- |"]
     for t in sorted(mat):
         e = mat[t]
-        places = [f"[[{os.path.splitext(n)[0]}]]" for n in sorted(set(ref.get(t, [])))] + doc_refs.get(t, [])
+        places = [link(n) for n in sorted(set(ref.get(t, [])))] + doc_refs.get(t, [])
         where = ", ".join(places) or "—"
         source = e.get("source_path") or e.get("qmd_path") or "—"
         if e.get("source_kind"):
@@ -894,7 +1085,7 @@ def _write_provenance(eid: str, note_dir: str, mat: dict, ref: dict | None = Non
                   "| --- | --- | --- | --- | --- | --- | --- |"]
         for t in sorted(tables):
             e = tables[t]
-            where = ", ".join(f"[[{os.path.splitext(n)[0]}]]" for n in sorted(set(tref.get(t, [])))) or "—"
+            where = ", ".join(link(n) for n in sorted(set(tref.get(t, [])))) or "—"
             lines.append(f"| `outputs/{os.path.basename(e.get('_path', ''))}` | {where} | "
                          f"{e.get('saved_at', '')} | `{e.get('git_commit') or '-'}` | "
                          f"{e.get('qmd_path') or '—'} | `{e.get('chunk_label') or '-'}` | "
@@ -914,18 +1105,22 @@ def _write_provenance(eid: str, note_dir: str, mat: dict, ref: dict | None = Non
                          f"{e.get('saved_at', '')} | `{e.get('git_commit') or '-'}` | "
                          f"`{e.get('generator') or '-'}` | {e.get('n_units', '—')} | {n_fig} | "
                          f"{len(srcs) - n_fig} |")
-    with open(out, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    edit_note(out, lambda _: "\n".join(lines) + "\n", create=True)
     return out
 
 
-def _is_current(attachment: str, render: str) -> bool:
-    """The attachment PNG already reflects this render: it exists and is no older
-    than the render file. A newer render (a re-run, or the resolver switching to a
-    different file) has a newer mtime and falls through to re-rasterisation."""
+def _is_current(attachment: str, e: dict) -> bool:
+    """The attachment PNG already reflects this render: its record names it, and the
+    render file has not been written again since. Which file is newer does not say it
+    alone: a registered figure can be older than the attachment it replaces, and a render
+    can land while `sync` is writing the one before it. An attachment without a record
+    has only the times to go by."""
     try:
-        return os.path.getmtime(attachment) >= os.path.getmtime(render)
-    except OSError:
+        source = _read_source(attachment)
+        if source is not None and any(source.get(k) != v for k, v in _source_of(e).items()):
+            return False
+        return os.path.getmtime(attachment) >= os.path.getmtime(e["_path"])
+    except (OSError, ValueError):
         return False
 
 
@@ -937,11 +1132,11 @@ def materialize(figs, eid, note_dir, attach, notes, dpi=300, execute=False,
     the stable attachment PNG (`<eid>_<title>.png` for the note channel), and
     writes the provenance index. Returns a summary dict; does not print.
 
-    A figure whose attachment is already newer than its render is reported under
+    A figure whose attachment was already made from its render is reported under
     `current` and left alone unless `force`. Without this every sync re-ran
     pdftoppm at 300 dpi for every embedded figure — 33 of them on one experiment —
     and rewrote every PNG, so the Drive client re-uploaded all of them each time.
-    `force` is the escape hatch for the one thing mtimes cannot see: a `--dpi` change.
+    `force` is the escape hatch for the one thing `_is_current` leaves out: a `--dpi` change.
     """
     ref = _note_embeds(eid, notes)
     targets = sorted(t for t, e in figs.items() if _manifest.embedded(e) and t in ref)
@@ -955,13 +1150,13 @@ def materialize(figs, eid, note_dir, attach, notes, dpi=300, execute=False,
             missing.append(t)
             continue
         dst = os.path.join(attach, _attachment_name(eid, t, channel))
-        if not force and _is_current(dst, e["_path"]):
+        if not force and _is_current(dst, e):
             mat[t] = e
             current.append(t)
             continue
         if execute:
             try:
-                _rasterize(e["_path"], dst, dpi)
+                _write_attachment(e, dst, dpi)
             except Exception as exc:  # one bad figure mustn't abort the whole sync
                 failed.append((t, str(exc)))
                 continue
@@ -969,7 +1164,7 @@ def materialize(figs, eid, note_dir, attach, notes, dpi=300, execute=False,
         synced.append(t)
     # write provenance whenever there are targets (so it never goes stale), even
     # if some skipped — it reflects what's actually materialized right now.
-    prov = (_write_provenance(eid, note_dir, mat, ref, tables, tref, documents, doc_refs)
+    prov = (_write_provenance(eid, note_dir, mat, ref, tables, tref, documents, doc_refs, notes)
             if ((targets or tables or documents) and execute) else None)
     return {"synced": synced, "current": current, "missing": missing, "failed": failed,
             "unplaced": unplaced, "provenance": prov}
@@ -1029,7 +1224,7 @@ def cmd_sync(figs, eid, attach, note_dir, notes, dpi, execute, force=False,
         verb = "wrote" if execute else "would write"
         print(f"  {verb} {eid}_{t}.png  <- {os.path.basename(e['_path'])}  ({e.get('saved_at', '')})")
     if r["current"]:
-        print(f"  {len(r['current'])} already current (attachment newer than its render; "
+        print(f"  {len(r['current'])} already current (made from the newest render; "
               f"--force to redo, e.g. after a --dpi change)")
     for t in r["missing"]:
         print(f"  SKIP {t}: no on-disk render (re-run the chunk)")
@@ -1136,34 +1331,43 @@ def cmd_place(args, eid, qmd, figs, notes) -> int:
               file=sys.stderr)
         return 2
     note = cands[0]
-    already = _note_tables(eid, [note]) if getattr(args, "table", False) else _note_embeds(eid, [note])
-    if title in already:
-        print(f"'{title}' already placed in {os.path.basename(note)} — nothing to do.")
+    placed = _note_tables if getattr(args, "table", False) else _note_embeds
+    already = f"'{title}' already placed in {os.path.basename(note)} — nothing to do."
+    if title in placed(eid, [note]):
+        print(already)
         return 0
     if not args.yes:
         print(f"(dry run) would insert into {os.path.basename(note)} — pass -y to write.")
         return 0
-    txt = open(note, encoding="utf-8").read()
     after = getattr(args, "after", None)
-    if after is not None:
-        end, names = section_end(txt, after)
-        if end is None:
-            print(f"figsync place: --after '{after}' matched {len(names)} heading(s) in "
-                  f"{os.path.basename(note)}{': ' + '; '.join(names) if names else ''}.\n"
-                  f"  Pass more of one heading's text (its number is ignored).",
-                  file=sys.stderr)
-            return 2
-        # As before # Log: the block sits between blank lines, ahead of the line that
-        # ends the section.
-        idx = end - 1 if end < len(txt) else -1
-        where = f" (end of section {names[0]})"
-    else:
-        idx = txt.find("\n# Log")
-        where = " (before # Log)" if idx != -1 else ""
-    insert = "\n" + block + "\n"
-    new = (txt[:idx] + insert + txt[idx:]) if idx != -1 else (txt.rstrip("\n") + "\n" + insert)
-    with open(note, "w", encoding="utf-8") as f:
-        f.write(new)
+    where, names = "", None
+
+    def insert(txt: str) -> str | None:
+        nonlocal where, names
+        if title in placed(eid, [note]):         # by another `place` since the check above
+            return None
+        if after is not None:
+            end, names = section_end(txt, after)
+            if end is None:
+                return None
+            # As before # Log: the block sits between blank lines, ahead of the line that
+            # ends the section.
+            idx = end - 1 if end < len(txt) else -1
+            where = f" (end of section {names[0]})"
+        else:
+            idx = txt.find("\n# Log")
+            where = " (before # Log)" if idx != -1 else ""
+        new = "\n" + block + "\n"
+        return (txt[:idx] + new + txt[idx:]) if idx != -1 else (txt.rstrip("\n") + "\n" + new)
+    if edit_note(note, insert) is None:
+        if names is None or len(names) == 1:
+            print(already)
+            return 0
+        print(f"figsync place: --after '{after}' matched {len(names)} heading(s) in "
+              f"{os.path.basename(note)}{': ' + '; '.join(names) if names else ''}.\n"
+              f"  Pass more of one heading's text (its number is ignored).",
+              file=sys.stderr)
+        return 2
     print(f"inserted into {os.path.basename(note)}{where}.")
     if getattr(args, "table", False):
         print("  next: `figtracer figsync sync -y` keeps the block in step with the CSV.")
@@ -1522,7 +1726,7 @@ def main(argv=None) -> int:
                     help="prune --title: why the titles are retired (written to outputs/RETIRED.tsv)")
     ap.add_argument("--force", action="store_true",
                     help="sync: re-rasterise every placed figure, even where the attachment is "
-                         "already newer than its render (needed after a --dpi change)")
+                         "already made from the newest render (needed after a --dpi change)")
     ap.add_argument("--all", action="store_true", dest="show_all",
                     help="drift: list every unplaced title instead of the first "
                          f"{UNPLACED_SHOWN}, and name the titles with no render on disk")
@@ -1557,7 +1761,7 @@ def main(argv=None) -> int:
     if args.action == "drift":
         cmd_drift(figs, eid, notes, _qmd_embed_titles(qmd), attach, show_all=args.show_all,
                   tables=tables, documents=documents, resolver=resolver,
-                  qmd_tables=_qmd_embed_titles(qmd, "table"))
+                  qmd_tables=_qmd_embed_titles(qmd, "table"), chunk_check=_chunk_check(qmd))
         return 0
     if args.action == "place":
         args._tables = tables

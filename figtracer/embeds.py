@@ -150,12 +150,14 @@ def resolve_documents(outputs: str) -> dict[str, dict]:
 
 def record(path: str, *, outputs: str, title: str, scope: str, generator: str | None = None,
            sources: list[dict] | None = None, tool: str = "figtracer.embeds",
-           verb: str = "Built") -> dict:
+           verb: str = "Built", hand_edited: bool = False) -> dict:
     """Append the record of `path` and write its facts into the file's core properties.
 
     The properties are written first and the hash taken after, so the recorded hash is the
     hash of the file as it leaves here. A file open in its application cannot take the
-    properties and raises `ooxml.LockedError`; nothing is appended then."""
+    properties and raises `ooxml.LockedError`; nothing is appended then. `hand_edited` is
+    what `edited_deck` said before a sync wrote the file: the new hash covers those edits,
+    so the record says that they are there."""
     check_title(title)
     fmt = ooxml.document_format(path)
     doc = ooxml.read(path)
@@ -177,6 +179,7 @@ def record(path: str, *, outputs: str, title: str, scope: str, generator: str | 
         "channel": "note", "embed": False, "fig_format": fmt,
         "n_units": doc.n_units, "sha256": sha256_file(path),
         "generator": generator, "sources": srcs,
+        **({"hand_edited": True} if hand_edited else {}),
         "timestamp": now.strftime("%Y-%m-%d_%H.%M.%S"),
         "saved_at": now.strftime("%Y-%m-%dT%H:%M:%S"),     # the shim's spelling (docs/MANIFEST.md)
         "qmd_path": None, "chunk_label": None,
@@ -189,6 +192,14 @@ def record(path: str, *, outputs: str, title: str, scope: str, generator: str | 
 
 
 # ── the guard a builder consults ──────────────────────────────────────────────
+
+def edited_deck(entry: dict) -> bool:
+    """Whether a recorded deck holds hand edits that a rebuild would lose: its hash moved
+    since the record, or a sync recorded it again after it had. A build or `deck record`
+    writes a record without the mark."""
+    return _manifest.kind(entry) == _manifest.DECK and bool(
+        entry.get("hand_edited") or entry.get("sha256") and entry["sha256"] != sha256_file(entry["_path"]))
+
 
 def unwritable(path: str, outputs: str, title: str) -> str | None:
     """Why a builder must not write over `path`, or None.
@@ -207,6 +218,8 @@ def unwritable(path: str, outputs: str, title: str) -> str | None:
         return None
     if rec.get("sha256") and rec["sha256"] != sha256_file(path):
         return f"edited since its last record ({rec.get('saved_at', '')[:16]})"
+    if rec.get("hand_edited"):
+        return f"edited by hand before its last sync ({rec.get('saved_at', '')[:16]})"
     return None
 
 
@@ -295,14 +308,15 @@ def embed_status(doc: ooxml.Document, resolver) -> list[dict]:
 
 def file_status(entry: dict) -> str:
     """How the recorded file itself stands: ok, MISSING, OPEN IN <application>, or EDITED
-    SINCE RECORD (its hash moved: a hand edit, or a sync that was not recorded)."""
+    SINCE RECORD (its hash moved: a hand edit, or a sync that was not recorded; for a deck,
+    also a hand edit that a sync has recorded since)."""
     path = entry["_path"]
     if not os.path.exists(path):
         return "MISSING"
     lock = ooxml.locked(path)
     if lock:
         return f"OPEN IN {APPLICATION[ooxml.document_format(path)].upper()}"
-    if entry.get("sha256") and entry["sha256"] != sha256_file(path):
+    if entry.get("hand_edited") or entry.get("sha256") and entry["sha256"] != sha256_file(path):
         return "EDITED SINCE RECORD"
     return OK
 
@@ -426,7 +440,7 @@ def print_inspect(path: str, outputs: str | None = None) -> None:
     print("  sha256          " + sha256_file(path))
     rec = record_of_file(outputs, path) if outputs else None
     if rec:
-        same = rec.get("sha256") == sha256_file(path)
+        same = rec.get("sha256") == sha256_file(path) and not rec.get("hand_edited")
         print(f"  record          {rec.get('saved_at', '')[:16]} as {rec['title']}, "
               f"{'the file on disk' if same else 'EDITED SINCE RECORD'}"
               + (f", by {rec['generator']}" if rec.get("generator") else ""))

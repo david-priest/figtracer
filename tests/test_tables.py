@@ -190,6 +190,30 @@ def test_provenance_index_lists_placed_tables(tmp_path):
     assert "`EXP_umap.png`" in prov          # figures still indexed alongside
 
 
+def test_provenance_links_a_duplicated_note_name_by_its_vault_path(tmp_path):
+    """Obsidian resolves [[name]] across the whole vault, so a note whose filename also exists
+    elsewhere is linked by its vault-relative path; other notes keep the bare link."""
+    data, note_dir, note = _exp(tmp_path)
+    vault_root = tmp_path / "vault"
+    (vault_root / ".obsidian").mkdir()
+    (vault_root / "Archive").mkdir()
+    (vault_root / "Archive" / "Shared map.md").write_text("# older copy\n", encoding="utf-8")
+    shared = os.path.join(note_dir, "Shared map.md")
+    with open(shared, "w", encoding="utf-8") as f:
+        f.write("![[EXP_umap.png]]\n")
+    _place(data, shared, "medians")
+    tables = figsync.resolve_tables(data, walk_up=False)
+    figs = figsync.resolve_figures(data, walk_up=False)
+    figsync.cmd_sync(figs, "EXP", os.path.join(note_dir, "attachments"), note_dir, [note, shared],
+                     dpi=72, execute=True, tables=tables)
+    prov = open(os.path.join(note_dir, "EXP — Figure provenance (auto).md"), encoding="utf-8").read()
+    umap_row = next(l for l in prov.splitlines() if l.startswith("| `EXP_umap.png`"))
+    assert "[[EXP]], [[EXP/Shared map\\|Shared map]]" in umap_row
+    table_row = next(l for l in prov.splitlines() if l.startswith("| `outputs/medians.csv`"))
+    assert "[[EXP/Shared map\\|Shared map]]" in table_row
+    assert "[[Shared map]]" not in prov
+
+
 # ── the Python writer ──────────────────────────────────────────────────────────
 
 def test_savetable_writes_a_root_csv_and_a_table_manifest_line(tmp_path, capsys):

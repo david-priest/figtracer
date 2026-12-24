@@ -92,6 +92,11 @@ def cmd_swap(args) -> int:
     if lock:
         print(f"refusing: open in {embeds.APPLICATION[doc.format]} ({os.path.basename(lock)})", file=sys.stderr)
         return 2
+    rec = None
+    if args.yes and (args.exp or args.project):
+        ident, outputs, _d, _w = embeds.scope(args)
+        rec = embeds.record_of_file(outputs, path)
+        edited = rec is not None and embeds.edited_deck(rec)     # before the first write moves the hash
     # A Word document is copied to archive/ before its first write; --no-backup skips that.
     backup_due = args.yes and doc.format == "docx" and not args.no_backup
     for pic in hits:
@@ -135,13 +140,10 @@ def cmd_swap(args) -> int:
               + (", own media part" if report.get("own_part") else "")
               + (", aspect changed" if report.get("aspect_changed") else ""))
         doc = ooxml.read(path)           # ordinals are unchanged, but read again to be exact
-    if args.yes and (args.exp or args.project):
-        ident, outputs, _d, _w = embeds.scope(args)
-        rec = embeds.record_of_file(outputs, path)
-        if rec:
-            embeds.record(path, outputs=outputs, title=rec["title"], scope=ident,
-                          generator=rec.get("generator"), tool="figtracer.document", verb="Synced")
-            print(f"re-recorded {rec['title']}")
+    if rec:
+        embeds.record(path, outputs=outputs, title=rec["title"], scope=ident, generator=rec.get("generator"),
+                      tool="figtracer.document", verb="Synced", hand_edited=edited)
+        print(f"re-recorded {rec['title']}")
     return 0
 
 

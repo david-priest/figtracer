@@ -158,6 +158,72 @@ def test_cli_new_without_an_id_exits_2_naming_the_convention(tmp_path, monkeypat
     assert not (tmp_path / "data").exists()
 
 
+def test_an_id_that_differs_only_in_case_is_refused(tmp_path):
+    """On a case-insensitive volume `demo-assay` is the folder and the note of `DEMO-assay`,
+    and the scaffold wrote its empty template over the finished note."""
+    res = _scaffold(tmp_path, "First", exp_id="DEMO-assay")
+    with open(res["note"], "a", encoding="utf-8") as fh:
+        fh.write("Treated cells were 41.7 percent.\n")
+    before = open(res["note"], encoding="utf-8").read()
+    with pytest.raises(ValueError, match="already exists in .*'DEMO-assay'"):
+        _scaffold(tmp_path, "Second", exp_id="demo-assay")
+    assert open(res["note"], encoding="utf-8").read() == before
+
+
+def test_an_id_in_another_note_folder_of_the_project_is_refused(tmp_path):
+    cfg = _registry(tmp_path)
+    cfg["projects"]["DEMO"]["vault_dir"] = ["Experiments", "Comparisons"]
+    (tmp_path / "vault" / "Comparisons" / "DEMO-assay").mkdir(parents=True)
+    with pytest.raises(ValueError, match="already exists in .*Comparisons"):
+        scaffold.new("DEMO", "Second", cfg=cfg, stamp="2026-09-07", exp_id="DEMO-assay")
+
+
+@pytest.mark.parametrize("template", ["wetlab_experiment", "analysis_note", "methods_benchmark"])
+@pytest.mark.parametrize("title", [
+    "Pilot of treated: control", "Titration #2 of treated", "[draft] pilot", 'The "new" pilot'])
+def test_a_title_reads_back_from_the_frontmatter(tmp_path, title, template):
+    """The title was written as it was typed, so a colon left the note without properties and
+    a # cut the title short; a quote did the same to the generated notebook."""
+    from labkit import config as lkconfig
+    cfg = _registry(tmp_path)
+    cfg["projects"]["DEMO"]["template"] = template
+    res = scaffold.new("DEMO", title, cfg=cfg, stamp="2026-09-07", exp_id="DEMO-assay")
+    fm = lkconfig.read_frontmatter(res["note"])
+    assert fm.get("title") == title and fm["data_dir"] == res["data_dir"]
+    assert f"# DEMO-assay — {title}\n" in open(res["note"], encoding="utf-8").read()
+    assert lkconfig.read_frontmatter(res["analysis_qmd"]).get("title") == f"DEMO-assay — {title}"
+    res = scaffold.new("DEMO", title, cfg=cfg, exp_id="DEMO-python", analysis_template="python")
+    assert lkconfig.read_frontmatter(res["analysis_qmd"]).get("title") == f"DEMO-python — {title}"
+
+
+def test_the_id_and_the_platform_read_back_from_the_frontmatter(tmp_path):
+    from labkit import config as lkconfig
+    res = _scaffold(tmp_path, "yes", exp_id="0123", platform="flow, 5 lasers")
+    fm = lkconfig.read_frontmatter(res["note"])
+    assert (fm["experiment_id"], fm["title"], fm["platform"]) == ("0123", "yes", "flow, 5 lasers")
+    assert fm["samples"] == [] and str(fm["created"]) == "2026-09-07"
+    assert lkconfig.read_frontmatter(res["run_record"])["tags"] == ["DEMO", "flow, 5 lasers"]
+
+
+def test_a_plain_title_is_written_as_it_always_was(tmp_path):
+    res = _scaffold(tmp_path, "A growing assay", exp_id="DEMO-assay")
+    head = open(res["note"], encoding="utf-8").read().split("---")[1]
+    assert "\ntitle: A growing assay\n" in head and "\ncreated: 2026-09-07\n" in head
+    assert "\nplatform: CyTOF      # CyTOF |" in head and "\ntags: [DEMO, CyTOF]\n" in head
+
+
+def test_new_finishes_beside_a_note_that_is_not_a_mapping(tmp_path, capsys):
+    """The carry-forward search read every note of the project after the new note was written,
+    so one note that starts with a rule left an experiment without its notebook."""
+    import os
+    other = tmp_path / "vault" / "Experiments" / "misc" / "reading.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("---\nReading list\n---\n", encoding="utf-8")
+    res = _scaffold(tmp_path, "A growing assay", exp_id="DEMO-assay")
+    assert os.path.isfile(res["analysis_qmd"])
+    assert str(other) in capsys.readouterr().err
+
+
 def test_scaffolded_note_carries_the_runs_block(tmp_path):
     res = _scaffold(tmp_path, "A growing assay", exp_id="DEMO-assay")
     body = open(res["note"]).read()

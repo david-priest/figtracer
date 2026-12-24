@@ -11,8 +11,8 @@ the real commands a user runs, each as a subprocess so the output is theirs:
   5. figsync sync    replaces the figure and the table in the note, in place
   6. notecheck       reports the number in the sentence that the new run no longer produced
 
-Everything is written into the demo folder, apart from figrun's timing records in
-~/.local/state/figtracer/, and no configuration is needed: the commands find the folder's
+Everything is written into the demo folder, apart from figrun's timing records and the note
+locks in ~/.local/state/figtracer/, and no configuration is needed: the commands find the folder's
 registry from their working directory. Run again in an existing demo
 folder, it keeps the edits made there, re-renders, syncs and checks, and changes nothing
 itself. Python only: the notebook's chart is drawn to PNG by `figtracer.demo_chart`, so no
@@ -160,15 +160,14 @@ class _Runner:
 
 
 def _scaffold(root: Path, p: dict) -> None:
+    from figtools.notefile import edit_note
     from labkit import config, scaffold
     p["registry"].write_text(REGISTRY, encoding="utf-8")
     cfg = config.load(str(p["registry"]))
     scaffold.new(PROJECT, "cell counts", cfg=cfg, exp_id=EXP_ID)
     # The scaffold's notebook is an R stub; the demo's is Python.
     p["qmd"].write_text(NOTEBOOK, encoding="utf-8")
-    note = p["note"].read_text(encoding="utf-8")
-    note = note.replace("## Results\n", f"## Results\n\n{SENTENCE}\n", 1)
-    p["note"].write_text(note, encoding="utf-8")
+    edit_note(str(p["note"]), lambda note: note.replace("## Results\n", f"## Results\n\n{SENTENCE}\n", 1))
     p["readme"].write_text(README, encoding="utf-8")
 
 
